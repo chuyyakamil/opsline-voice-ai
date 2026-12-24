@@ -1,0 +1,32 @@
+{
+  "name": "opsline-voice-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "OpsLine — Real-Time Voice Incident Commander powered by Twilio ConversationRelay",
+  "homepage": "https://opsline.kamilsolutions.live",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chuyyakamil/opsline-voice-ai.git"
+  },
+  "license": "MIT",
+  "workspaces": [
+    "shared",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c cyan,green \"npm run dev -w @opsline/server\" \"npm run dev -w @opsline/web\"",
+    "build": "npm run build -w @opsline/shared && npm run build -w @opsline/web && npm run build -w @opsline/server",
+    "start": "node server/dist/index.js",
+    "typecheck": "npm run typecheck -w @opsline/shared && npm run typecheck -w @opsline/server && npm run typecheck -w @opsline/web",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.8"
+  }
+}

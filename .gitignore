@@ -1,0 +1,10 @@
+node_modules/
+dist/
+server/dist/
+shared/dist/
+web/dist/
+.env
+.env.local
+*.log
+.DS_Store
+coverage/
