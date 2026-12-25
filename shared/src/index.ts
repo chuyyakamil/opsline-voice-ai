@@ -230,7 +230,7 @@ export interface RuntimeConfigInfo {
   dashboardPath: string;
 }
 
-export interface WarRoomSnapshot {
+export interface ConsoleSnapshot {
   incidents: Incident[];
   activeCall: VoiceCallSession | null;
   pendingApproval: PendingApproval | null;
@@ -247,7 +247,7 @@ export interface WarRoomSnapshot {
 // ============================================================================
 
 export type DashboardEvent =
-  | { type: 'snapshot'; payload: WarRoomSnapshot }
+  | { type: 'snapshot'; payload: ConsoleSnapshot }
   | { type: 'telemetry_tick'; payload: { incidents: Incident[]; serverTime: string } }
   | { type: 'incident_updated'; payload: { incident: Incident } }
   | { type: 'call_updated'; payload: { activeCall: VoiceCallSession | null } }

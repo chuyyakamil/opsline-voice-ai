@@ -78,7 +78,7 @@ function createInitialIncidents(): Incident[] {
   return [
     {
       id: 'INC-4021',
-      title: 'Checkout API 5xx Spike after Deploy v2.18.4',
+      title: 'Checkout API 5xx spike after deploy v2.18.4',
       service: 'checkout-api',
       region: 'us-east-1',
       severity: 'SEV-1',
@@ -141,7 +141,7 @@ function createInitialIncidents(): Incident[] {
     },
     {
       id: 'INC-4022',
-      title: 'Primary Postgres Connection Pool Exhaustion',
+      title: 'Primary Postgres connection pool exhausted',
       service: 'orders-db-primary',
       region: 'us-east-1',
       severity: 'SEV-2',
@@ -196,7 +196,7 @@ function createInitialIncidents(): Incident[] {
     },
     {
       id: 'INC-4023',
-      title: 'Redis Session Cluster Cache Stampede',
+      title: 'Redis session cache stampede',
       service: 'session-cache-redis',
       region: 'us-west-2',
       severity: 'SEV-2',
@@ -218,7 +218,7 @@ function createInitialIncidents(): Incident[] {
           ts: nowIso,
           level: 'ERROR',
           host: 'redis-cluster-usw2-03',
-          message: 'Cache miss storm on key prefix sess:v2:* — hit ratio dropped from 99.1% to 61.4%',
+          message: 'Cache miss storm on key prefix sess:v2:*, hit ratio dropped from 99.1% to 61.4%',
           count: 1105,
         },
         {
@@ -339,7 +339,7 @@ export class IncidentEngine {
       const jitter = (Math.random() - 0.5) * 2;
 
       if (target) {
-        // Exponential recovery curve — drops visibly over 3-5 ticks after rollback!
+        // Exponential decay toward the target, about 3-5 ticks
         nextError = target.targetErrorRatePct + (nextError - target.targetErrorRatePct) * 0.42;
         nextLatency = target.targetP99LatencyMs + (nextLatency - target.targetP99LatencyMs) * 0.48;
         nextSat = target.targetSaturationPct + (nextSat - target.targetSaturationPct) * 0.52;
@@ -358,7 +358,7 @@ export class IncidentEngine {
         nextLatency = Math.max(95, 138 + jitter * 10);
         nextSat = Math.max(30, 41 + jitter * 1.8);
       } else {
-        // Active incident realistic jitter around elevated baseline
+        // Unresolved incidents jitter around their elevated baseline
         const baseErr = inc.id === 'INC-4021' ? 14.8 : inc.id === 'INC-4022' ? 4.2 : 2.9;
         const baseLat = inc.id === 'INC-4021' ? 1840 : inc.id === 'INC-4022' ? 920 : 610;
         const baseSat = inc.id === 'INC-4021' ? 86.5 : inc.id === 'INC-4022' ? 96.8 : 91.2;
@@ -507,7 +507,7 @@ export class IncidentEngine {
           this.pendingApproval = approval;
           this.listeners.onApprovalUpdated?.({ ...approval });
           status = 'gate_armed';
-          summary = `2-step DTMF gate armed [${approval.id}]: ${inc.service} ${approval.fromVersion} -> ${approval.toVersion}. Press 1 to confirm, 0 to abort.`;
+          summary = `Rollback gate armed [${approval.id}]: ${inc.service} ${approval.fromVersion} -> ${approval.toVersion}. Press 1 to confirm, 0 to abort.`;
           output = {
             gateArmed: true,
             approval,
@@ -527,7 +527,7 @@ export class IncidentEngine {
 
         if (!approval || approval.status !== 'pending') {
           status = 'error';
-          summary = 'Blocked destructive rollback: no pending 2-step approval gate armed.';
+          summary = 'Rollback blocked: no approval is pending.';
           output = {
             error: 'SAFETY_GATE_REQUIRED',
             message: 'You must call request_rollback first and receive caller DTMF 1 or verbal confirmation.',
@@ -551,7 +551,7 @@ export class IncidentEngine {
             count: 1,
           });
 
-          // Drop metrics immediately by 60% on execution, then smoothly converge to nominal on ticks
+          // First drop on execution; tickTelemetry handles the rest of the recovery
           const immediateError = Number(Math.max(0.45, inc.metrics.errorRatePct * 0.28).toFixed(2));
           const immediateLatency = Math.round(145 + (inc.metrics.p99LatencyMs - 145) * 0.32);
           const immediateSat = Number((42 + (inc.metrics.saturationPct - 42) * 0.35).toFixed(1));
@@ -587,7 +587,7 @@ export class IncidentEngine {
           this.listeners.onApprovalUpdated?.({ ...approval });
           this.listeners.onIncidentUpdated?.({ ...inc });
 
-          summary = `Rollback COMPLETE [${verifiedBy}]: ${inc.service} ${prevVersion} -> ${inc.currentVersion}. Error rate dropping (${immediateError}%).`;
+          summary = `Rollback complete [${verifiedBy}]: ${inc.service} ${prevVersion} -> ${inc.currentVersion}. Error rate dropping (${immediateError}%).`;
           output = {
             executed: true,
             incidentId: inc.id,
@@ -623,7 +623,7 @@ export class IncidentEngine {
         const note =
           typeof args.note === 'string' && args.note.trim()
             ? args.note.trim()
-            : `Secondary escalation requested via OpsLine voice bridge for ${incidentId}.`;
+            : `Secondary escalation requested from the OpsLine call for ${incidentId}.`;
 
         const dispatch: PageDispatch = {
           id: `PG-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
@@ -651,8 +651,8 @@ export class IncidentEngine {
         const defaultMsg = inc
           ? inc.status === 'mitigated'
             ? `${inc.id} (${inc.service}) mitigated after rolling back to ${inc.currentVersion}. Error rates returning to baseline.`
-            : `Investigating elevated errors on ${inc.service} (${inc.metrics.errorRatePct}% 5xx). Engineering engaged on voice war-room.`
-          : 'Engineering team actively mitigating production incident.';
+            : `Investigating elevated errors on ${inc.service} (${inc.metrics.errorRatePct}% 5xx). Engineers are on the incident call.`
+          : 'Engineers are working on the incident.';
         const message =
           typeof args.message === 'string' && args.message.trim() ? args.message.trim() : defaultMsg;
 

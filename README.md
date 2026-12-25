@@ -1,114 +1,105 @@
-# OpsLine — Real-Time Voice Incident Commander
+# OpsLine
 
-**Live NOC War-Room & Call Simulator:** [https://opsline.kamilsolutions.live](https://opsline.kamilsolutions.live) · **Repository:** [https://github.com/chuyyakamil/opsline-voice-ai](https://github.com/chuyyakamil/opsline-voice-ai)
+OpsLine lets an on-call engineer work an incident over a phone call. It answers through Twilio `<ConversationRelay>`, reads logs and deploy diffs, and stages rollbacks that only run after the caller confirms. A web console shows the same call live: incidents, transcript, tool calls and the rollback gate.
 
-> Built for the **[Twilio Voice AI Hackathon](https://twilio.devpost.com/)** (Track 1: The Voice AI Agent) using **Twilio `<ConversationRelay>`**, streaming WebSocket barge-in cancellation, deterministic SRE incident tools, and 2-step DTMF keypad safety gates.
+Built for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/), Track 1.
 
-OpsLine turns an on-call engineer's phone call into a hands-free production war-room. Dial a US Twilio `<ConversationRelay>` number (or launch the built-in real-protocol simulator right in the dashboard), ask what's on fire, interrupt OpsLine mid-sentence to pivot to database latency, inspect deploy diffs, and confirm destructive rollbacks with a hardware **DTMF `[1]`** press while watching live 5xx error sparklines drop to baseline on the companion war-room dashboard.
+The three incidents, their logs, deploys and metrics are simulated. A rollback changes in-memory demo state and does not touch a real cluster. Pages and status posts are recorded in the console and sent nowhere.
 
----
-
-## Architecture
-
-```
-Caller Phone (PSTN) ──► Twilio Voice Webhook (POST /twilio/voice)
-                              │  returns <Connect><ConversationRelay url="wss://.../ws/voice"
-                              │          dtmfDetection="true" interruptible="any" />
-                              ▼
-                     Twilio <ConversationRelay>
-                       (Deepgram STT + Google TTS)
-                              │  WS /ws/voice (setup, prompt, interrupt, dtmf ⇄ text tokens, end)
-                              ▼
-              ┌───────────────────────────────────┐
-              │    OpsLine Voice Server (Fastify) │
-              │  • X-Twilio-Signature HMAC-SHA1   │
-              │  • AbortController Barge-In Cut   │
-              │  • Plug-and-Play LLM / Smart Demo │
-              │  • 7 Deterministic SRE Tools      │
-              │  • 2-Step DTMF Rollback Gate      │
-              └───────────────┬───────────────────┘
-                              │  WS /ws/dashboard (live snapshot + incremental deltas)
-                              ▼
-              ┌───────────────────────────────────┐
-              │  OpsLine NOC War-Room Dashboard   │
-              │  • Live 5xx Telemetry Sparklines  │
-              │  • Streaming Transcript + TTFT ms │
-              │  • Tool Execution Timeline        │
-              │  • Browser <ConversationRelay>    │
-              │    Simulator + DTMF Keypad        │
-              └───────────────────────────────────┘
-```
-
-### Key Technical Highlights
-- **Real Twilio `<ConversationRelay>` Wire Protocol (`WS /ws/voice`)**: Handles `setup`, `prompt`, `interrupt` (with `utteranceUntilInterrupt` history synchronization!), `dtmf`, and `error`, streaming `{ type: "text", token, last }` + `{ type: "end" }` frames.
-- **True Mid-Sentence Barge-In Cancellation**: Every voice turn owns an `AbortController`. When Twilio fires `interrupt`, in-flight token streaming aborts immediately, conversation context trims to `utteranceUntilInterrupt`, and the dashboard highlights the interruption telemetry.
-- **2-Step Safety Gate for Destructive Actions**: `execute_rollback` is hard-blocked (`SAFETY_GATE_REQUIRED`) unless `request_rollback` first arms a pending approval gate and the caller confirms via **DTMF `[1]`** (or explicit spoken confirmation). **DTMF `[0]`** safely aborts without mutating production.
-- **Zero-Key Offline Mode + Plug-and-Play LLM**: Works 100% locally out of the box with the deterministic **Smart Demo Voice Agent**, and upgrades seamlessly to any OpenAI-compatible streaming LLM (`LLM_API_KEY` + `LLM_BASE_URL` + `LLM_MODEL` — OpenAI, Groq, Fireworks, Anthropic-compat, or local gateway).
-
----
-
-## Quick Start (Local War-Room — Zero API Keys Required)
+## Run it
 
 ```bash
-npm install && npm run build && npm start
+npm install
+npm run build
+npm start
 ```
 
-Open **`http://localhost:3001`** to launch the OpsLine NOC War-Room Dashboard and interactive `<ConversationRelay>` Call Simulator.
+Open `http://localhost:3001`. No API key or phone is needed. In the call simulator:
 
-For hot-reload development (backend on `:3001` + Vite frontend on `:5173`):
+1. **Ask what is failing** starts a call and lists the open incidents.
+2. **Interrupt a reply** asks for checkout logs, then cuts in mid-sentence with a database question.
+3. **Request a rollback** arms the gate for `checkout-api`. Press **1 Confirm** or **0 Abort**.
+
+The simulator opens the same `/ws/voice` WebSocket as Twilio and sends the same message types. The "Protocol frames" section shows the raw JSON.
+
+For development, `npm run dev` starts the server on `:3001` and Vite on `:5173`.
+
+## How a call works
+
+```
+Phone -> Twilio number -> POST /twilio/voice   returns TwiML with <ConversationRelay>
+                              |
+        Twilio (speech to text, text to speech)
+                              |
+                         WS /ws/voice          setup, prompt, interrupt, dtmf in
+                              |                text tokens, end out
+                        OpsLine server         agent, tools, rollback gate
+                              |
+                         WS /ws/dashboard      snapshot, then incremental events
+                              |
+                         Web console
+```
+
+**Interruptions.** Every reply has its own `AbortController`. When Twilio sends `interrupt`, the server aborts the token stream (and the LLM request, if one is open), then trims the conversation history to `utteranceUntilInterrupt`, so the agent knows what the caller actually heard.
+
+**Rollback gate.** `request_rollback` creates a pending approval and changes nothing else. `execute_rollback` returns `SAFETY_GATE_REQUIRED` unless an approval is pending. The caller approves with key `1` or by saying "confirm rollback", and cancels with key `0` or by saying "abort". In LLM mode the server checks the caller's own words before it runs `execute_rollback`, so the model cannot approve a rollback itself.
+
+**Agent.** Without `LLM_API_KEY`, a local rule-based agent called Smart Demo matches phrases to tools and replies from templates. With a key, replies stream from any OpenAI-compatible `/chat/completions` endpoint that supports tool calls. If that request fails, the turn falls back to Smart Demo.
+
+### Tools
+
+| Tool | What it does |
+| --- | --- |
+| `list_active_incidents` | Lists incidents with severity, version, error rate and p99 |
+| `inspect_logs` | Returns the top log lines and current metrics |
+| `check_deploy_diff` | Returns the last deploy: commit, summary and diff |
+| `request_rollback` | Arms the rollback gate |
+| `execute_rollback` | Rolls back once the caller has approved |
+| `page_secondary_oncall` | Records a page to the secondary on-call |
+| `post_status_update` | Records an internal or external status post |
+
+## Connect a Twilio number
+
+You need a US number with Voice. ConversationRelay does not use SMS, so A2P 10DLC registration does not apply.
+
+1. Expose the server over HTTPS:
+
+   ```bash
+   cloudflared tunnel --url http://localhost:3001
+   # or: ngrok http 3001
+   ```
+
+2. Copy `.env.example` to `.env`, set these, and restart:
+
+   ```bash
+   PUBLIC_BASE_URL=https://<your-tunnel-domain>
+   TWILIO_AUTH_TOKEN=<your-auth-token>
+   ```
+
+3. In the Twilio console, open your number's voice configuration and set "A call comes in" to `https://<your-tunnel-domain>/twilio/voice`, method POST.
+
+With `TWILIO_AUTH_TOKEN` set, the server rejects webhook requests without a valid `X-Twilio-Signature`. That check covers `POST /twilio/voice` only. The WebSockets and the reset endpoint have no authentication, so treat a public deployment as a demo.
+
+## Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT`, `HOST` | `3001`, `0.0.0.0` | Listen address |
+| `PUBLIC_BASE_URL` | request host | Base for the `wss://` URL in the TwiML |
+| `TWILIO_AUTH_TOKEN` | unset | Turns on webhook signature checks |
+| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | unset, OpenAI, `gpt-4o-mini` | LLM mode |
+| `STREAM_TOKEN_DELAY_MS` | `28` | Delay between Smart Demo chunks |
+| `TWILIO_VOICE`, `TWILIO_TTS_PROVIDER`, `TWILIO_STT_PROVIDER` | `en-US-Journey-D`, `Google`, `Deepgram` | Speech settings in the TwiML |
+
+## Checks
 
 ```bash
-npm run dev
+npm run build       # shared types, web bundle, server; run this first
+npm run typecheck
+npm test            # 15 tests
 ```
 
----
-
-## 3-Step Live Twilio `<ConversationRelay>` Phone Setup
-
-Voice + `<ConversationRelay>` on US local or toll-free numbers does **not** require A2P 10DLC registration (SMS-only) or country Regulatory Compliance Bundles.
-
-### Step 1 — Claim Your `$25` Hackathon Credit & Buy a US Voice Number
-1. Claim the free **`$25` Twilio hackathon promo code** from the Devpost Resources/FAQ tab and apply it in Twilio Console → Billing to upgrade your account (upgrading removes the trial voice watermark and allows judges to dial in from any phone).
-2. Buy a US Voice-capable number in **Twilio Console → Phone Numbers → Buy a Number** (`~$1.15/mo`).
-
-### Step 2 — Expose OpsLine Over HTTPS (`cloudflared` or `ngrok`)
-Start OpsLine locally (`npm run build && npm start`), then expose port `3001`:
-
-```bash
-# Option A: Cloudflare Tunnel (no account required)
-cloudflared tunnel --url http://localhost:3001
-
-# Option B: ngrok
-ngrok http 3001
-```
-
-Copy the generated `https://...` URL into `.env` (see `.env.example`):
-
-```bash
-cp .env.example .env
-# Set:
-# PUBLIC_BASE_URL=https://<your-tunnel-domain>
-# TWILIO_AUTH_TOKEN=<your-twilio-auth-token>   # enables X-Twilio-Signature verification
-# LLM_API_KEY=<optional-openai-compat-key>     # optional; omit to use built-in Smart Demo Agent
-```
-
-Restart OpsLine (`npm start`).
-
-### Step 3 — Point Your Twilio Number to `/twilio/voice` & Dial In
-1. Go to **Twilio Console → Phone Numbers → Manage → Active Numbers → [Your Number] → Voice Configuration**.
-2. Under **A call comes in**, choose **Webhook**, enter:
-   `https://<your-tunnel-domain>/twilio/voice` (`HTTP POST`)
-3. Save and dial your Twilio number! Watch the live call, streaming transcript, barge-in interruptions, DTMF `[1]` rollback confirmation, and plummeting 5xx error sparklines update in real time on your OpsLine dashboard.
-
----
-
-## Verification & Tests
-
-```bash
-npm run typecheck   # Strict TypeScript check across shared, server, and web
-npm test            # Unit + live WebSocket ConversationRelay integration suite
-npm run build       # Production build (shared + Vite web bundle + server dist)
-```
+The integration tests start the server and drive `/ws/voice` over a real WebSocket: a full call through DTMF confirm, a mid-reply interrupt, a DTMF abort and split prompts. The LLM gate test uses a stubbed model response.
 
 ## License
 

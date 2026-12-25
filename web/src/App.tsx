@@ -1,27 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { DashboardEvent, WarRoomSnapshot } from '@opsline/shared';
-import { IncidentCard } from './components/IncidentCard.tsx';
-import { VoiceTranscriptPanel } from './components/VoiceTranscriptPanel.tsx';
+import { useEffect, useRef, useState } from 'react';
+import type { DashboardEvent, ConsoleSnapshot } from '@opsline/shared';
 import { CallSimulatorPanel } from './components/CallSimulatorPanel.tsx';
+import { IncidentDetail } from './components/IncidentDetail.tsx';
+import { IncidentList } from './components/IncidentList.tsx';
+import { RollbackGate } from './components/RollbackGate.tsx';
+import { ToolTimeline } from './components/ToolTimeline.tsx';
+import { TranscriptPanel } from './components/TranscriptPanel.tsx';
 import { TwilioSetupModal } from './components/TwilioSetupModal.tsx';
-import { ActivityIcon, CodeIcon, RefreshIcon } from './components/Icons.tsx';
+import { useSimulatedCall } from './useSimulatedCall.ts';
 
 export default function App() {
-  const [snapshot, setSnapshot] = useState<WarRoomSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<ConsoleSnapshot | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string>('INC-4021');
   const [setupOpen, setSetupOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [resetCount, setResetCount] = useState(0);
+  const simulatedCall = useSimulatedCall();
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 1-second timer for live call duration counter
   useEffect(() => {
     const t = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
     return () => clearInterval(t);
   }, []);
 
-  // Live /ws/dashboard connection with automatic reconnect
   useEffect(() => {
     let closedByUnmount = false;
     let ws: WebSocket | null = null;
@@ -153,9 +156,9 @@ export default function App() {
       });
     };
 
-    // Initial HTTP hydration in parallel with WS boot
+    // Covers the gap until the socket sends its first snapshot
     fetch('/api/state')
-      .then((res) => res.json() as Promise<WarRoomSnapshot>)
+      .then((res) => res.json() as Promise<ConsoleSnapshot>)
       .then((data) => setSnapshot((prev) => prev ?? data))
       .catch(() => {});
 
@@ -172,189 +175,101 @@ export default function App() {
     setResetting(true);
     try {
       const res = await fetch('/api/incidents/reset', { method: 'POST' });
-      const data = (await res.json()) as { snapshot?: WarRoomSnapshot };
+      const data = (await res.json()) as { snapshot?: ConsoleSnapshot };
       if (data.snapshot) {
         setSnapshot(data.snapshot);
+        setResetCount((n) => n + 1);
       }
     } finally {
       setResetting(false);
     }
   };
 
-  const activeIncidentsCount = useMemo(
-    () => (snapshot?.incidents ?? []).filter((i) => i.status !== 'mitigated').length,
-    [snapshot?.incidents],
-  );
+  const call = snapshot?.activeCall ?? null;
+  const callLive = call?.status === 'connected';
+  const callFocusId = callLive ? call.focusedIncidentId : null;
 
-  const activeSev1Count = useMemo(
-    () =>
-      (snapshot?.incidents ?? []).filter(
-        (i) => i.status !== 'mitigated' && i.severity === 'SEV-1',
-      ).length,
-    [snapshot?.incidents],
-  );
+  useEffect(() => {
+    if (callFocusId) setSelectedIncidentId(callFocusId);
+  }, [callFocusId]);
 
-  const callDurationLabel = useMemo(() => {
-    const call = snapshot?.activeCall;
-    if (!call || call.status !== 'connected') return null;
-    const startSec = Math.floor(new Date(call.startedAt).getTime() / 1000);
-    const diff = Math.max(0, nowSec - startSec);
-    const mm = String(Math.floor(diff / 60)).padStart(2, '0');
-    const ss = String(diff % 60).padStart(2, '0');
-    return `${mm}:${ss}`;
-  }, [snapshot?.activeCall, nowSec]);
-
-  const focusedIncidentId = snapshot?.activeCall?.focusedIncidentId ?? null;
+  const incidents = snapshot?.incidents ?? [];
+  const selected = incidents.find((i) => i.id === selectedIncidentId) ?? incidents[0];
+  const approval = snapshot?.pendingApproval ?? null;
 
   return (
-    <div className="min-h-screen bg-[#090b0f] text-[#e6edf3] flex flex-col">
-      {/* Top NOC Telemetry Bar */}
-      <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#0b0e14]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-          {/* Brand & Live Bridge Pill */}
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-400/30 bg-sky-500/12 text-sky-400">
-                <ActivityIcon className="h-4 w-4" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-sm font-bold tracking-tight text-zinc-100">
-                    OPSLINE
-                  </span>
-                  <span className="rounded border border-white/[0.09] bg-white/[0.04] px-1.5 py-0.2 font-mono text-[10px] text-zinc-400">
-                    TWILIO CONVERSATIONRELAY
-                  </span>
-                </div>
-                <div className="font-mono text-[10px] text-zinc-500">
-                  VOICE INCIDENT COMMANDER · REAL-TIME SRE WAR ROOM
-                </div>
-              </div>
-            </div>
-
-            <div className="hidden md:block h-6 w-px bg-white/[0.08]" />
-
-            {/* Live Call Indicator */}
-            {snapshot?.activeCall?.status === 'connected' ? (
-              <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-xs text-emerald-300">
-                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="font-semibold">LIVE CALL</span>
-                <span className="text-emerald-200/80">{snapshot.activeCall.callSid}</span>
-                {callDurationLabel && (
-                  <span className="tabular-nums text-emerald-100 font-semibold">
-                    {callDurationLabel}
-                  </span>
-                )}
-              </div>
+    <div className="flex min-h-dvh flex-col lg:h-dvh">
+      <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-line px-4 py-2.5">
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+          <h1 className="text-[15px] font-semibold">OpsLine</h1>
+          <p className="flex items-center gap-2 text-[13px]" role="status">
+            <span className={`size-2 rounded-full ${wsConnected ? 'bg-ok' : 'bg-crit'}`} aria-hidden="true" />
+            {!wsConnected ? (
+              'Reconnecting to server'
+            ) : callLive ? (
+              <>
+                {call.source === 'simulator' ? 'Simulated call' : 'Phone call'}
+                <span className="font-mono tabular-nums">{duration(call.startedAt, nowSec)}</span>
+              </>
             ) : (
-              <div className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 font-mono text-xs text-zinc-400">
-                <span
-                  className={`h-2 w-2 rounded-full ${wsConnected ? 'bg-sky-400' : 'bg-red-400'}`}
-                />
-                <span>{wsConnected ? 'WAR-ROOM SYNCED · STANDBY' : 'RECONNECTING...'}</span>
-              </div>
+              'Connected, no active call'
             )}
-          </div>
-
-          {/* Live KPI Telemetry Strip + Actions */}
-          <div className="flex items-center gap-2 sm:gap-3">
-            <div className="hidden lg:flex items-center gap-2 font-mono text-[11px]">
-              <KpiChip
-                label="ACTIVE"
-                value={`${activeIncidentsCount}/3`}
-                accent={activeSev1Count > 0 ? 'red' : 'emerald'}
-              />
-              <KpiChip
-                label="AVG TTFT"
-                value={
-                  snapshot?.activeCall?.avgTtftMs != null
-                    ? `${snapshot.activeCall.avgTtftMs}ms`
-                    : '--'
-                }
-                accent="sky"
-              />
-              <KpiChip
-                label="BARGE-INS"
-                value={String(snapshot?.activeCall?.bargeInCount ?? 0)}
-                accent="amber"
-              />
-              <KpiChip
-                label="ENGINE"
-                value={
-                  snapshot?.runtimeConfig.llmMode === 'openai-compat'
-                    ? snapshot.runtimeConfig.llmModel
-                    : 'SMART-DEMO'
-                }
-                accent="neutral"
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={handleResetDemo}
-              disabled={resetting}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.09] bg-[#141923] px-2.5 py-1.5 font-mono text-xs font-medium text-zinc-200 hover:border-white/20 hover:bg-[#1a212e] transition-colors active:scale-[0.96] disabled:opacity-50"
-            >
-              <RefreshIcon className={`h-3.5 w-3.5 ${resetting ? 'animate-spin' : ''}`} />
-              Reset Demo
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSetupOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/12 px-2.5 py-1.5 font-mono text-xs font-semibold text-sky-300 hover:bg-sky-500/20 transition-colors active:scale-[0.96]"
-            >
-              <CodeIcon className="h-3.5 w-3.5" />
-              Twilio TwiML
-            </button>
-          </div>
+          </p>
+          <p className="text-[13px] text-ink-2">
+            Simulated incidents, agent:{' '}
+            {snapshot?.runtimeConfig.llmMode === 'openai-compat' ? snapshot.runtimeConfig.llmModel : 'Smart Demo (local)'}
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button type="button" className="btn" onClick={handleResetDemo} disabled={resetting}>
+            Reset demo
+          </button>
+          <button type="button" className="btn" onClick={() => setSetupOpen(true)}>
+            Twilio setup
+          </button>
         </div>
       </header>
 
-      {/* Main 3-Column War-Room Workspace */}
-      <main className="mx-auto w-full max-w-[1680px] flex-1 p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Left Column: Production Incident Fleet */}
-        <section className="lg:col-span-4 space-y-3">
-          <div className="flex items-center justify-between px-0.5">
-            <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              Production Incident Fleet
-            </h2>
-            <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-              {activeSev1Count > 0 ? `${activeSev1Count} SEV-1 ACTIVE` : 'NO SEV-1 ACTIVE'}
-            </span>
+      {/* Phones get gate and simulator right after the incident list, so columns dissolve below lg */}
+      <main className="flex min-h-0 flex-1 flex-col gap-3 p-3 lg:grid lg:grid-cols-[minmax(300px,380px)_minmax(0,1fr)_minmax(320px,360px)] lg:grid-rows-[minmax(0,1fr)]">
+        <div className="contents min-h-0 flex-col gap-3 lg:flex">
+          <div className="order-1 shrink-0 lg:order-none">
+            <IncidentList
+              incidents={incidents}
+              selectedId={selected?.id ?? ''}
+              callFocusId={callFocusId}
+              approval={approval}
+              onSelect={setSelectedIncidentId}
+            />
           </div>
-
-          <div className="space-y-3">
-            {(snapshot?.incidents ?? []).map((incident) => (
-              <IncidentCard
-                key={incident.id}
-                incident={incident}
-                isSelected={selectedIncidentId === incident.id}
-                isVoiceFocused={
-                  snapshot?.activeCall?.status === 'connected' &&
-                  focusedIncidentId === incident.id
-                }
-                pendingApproval={snapshot?.pendingApproval ?? null}
-                onSelect={() => setSelectedIncidentId(incident.id)}
-              />
-            ))}
+          <div className="order-4 flex min-h-0 flex-col lg:order-none lg:flex-1">
+            {selected && <IncidentDetail incident={selected} />}
           </div>
-        </section>
+        </div>
 
-        {/* Center Column: Voice Transcript & Tool Call Timeline */}
-        <section className="lg:col-span-5 lg:h-[calc(100vh-92px)] lg:sticky lg:top-[76px]">
-          <VoiceTranscriptPanel
-            transcript={snapshot?.transcript ?? []}
-            toolEvents={snapshot?.toolEvents ?? []}
+        <div className="order-3 flex min-h-0 flex-col gap-3 lg:order-none">
+          <TranscriptPanel transcript={snapshot?.transcript ?? []} call={call} />
+          <ToolTimeline
+            events={snapshot?.toolEvents ?? []}
             statusUpdates={snapshot?.statusUpdates ?? []}
             pages={snapshot?.pages ?? []}
+            approval={approval}
           />
-        </section>
+        </div>
 
-        {/* Right Column: Interactive Browser <ConversationRelay> Simulator */}
-        <section className="lg:col-span-3 lg:h-[calc(100vh-92px)] lg:sticky lg:top-[76px]">
-          <CallSimulatorPanel pendingApproval={snapshot?.pendingApproval ?? null} />
-        </section>
+        <div className="order-2 flex min-h-0 flex-col gap-3 lg:order-none">
+          <RollbackGate
+            approval={approval}
+            connected={simulatedCall.state === 'connected'}
+            onDigit={simulatedCall.press}
+          />
+          <CallSimulatorPanel
+            key={resetCount}
+            call={simulatedCall}
+            reply={snapshot?.transcript.filter((t) => t.role === 'agent').at(-1)?.text ?? ''}
+            gatePending={approval?.status === 'pending'}
+          />
+        </div>
       </main>
 
       <TwilioSetupModal open={setupOpen} onClose={() => setSetupOpen(false)} />
@@ -362,30 +277,7 @@ export default function App() {
   );
 }
 
-function KpiChip({
-  label,
-  value,
-  accent,
-}: {
-  label: string;
-  value: string;
-  accent: 'red' | 'emerald' | 'sky' | 'amber' | 'neutral';
-}) {
-  const valueColor =
-    accent === 'red'
-      ? 'text-red-400'
-      : accent === 'emerald'
-        ? 'text-emerald-400'
-        : accent === 'sky'
-          ? 'text-sky-300'
-          : accent === 'amber'
-            ? 'text-amber-300'
-            : 'text-zinc-200';
-
-  return (
-    <div className="flex items-center gap-1.5 rounded-md border border-white/[0.07] bg-[#111620] px-2 py-1">
-      <span className="text-[10px] text-zinc-500">{label}</span>
-      <span className={`font-semibold tabular-nums ${valueColor}`}>{value}</span>
-    </div>
-  );
+function duration(startedAt: string, nowSec: number): string {
+  const total = Math.max(0, nowSec - Math.floor(Date.parse(startedAt) / 1000));
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }

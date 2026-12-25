@@ -2,12 +2,7 @@
   "name": "opsline-voice-ai",
   "version": "1.0.0",
   "private": true,
-  "description": "OpsLine — Real-Time Voice Incident Commander powered by Twilio ConversationRelay",
-  "homepage": "https://opsline.kamilsolutions.live",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/chuyyakamil/opsline-voice-ai.git"
-  },
+  "description": "Incident response over a phone call, built on Twilio ConversationRelay",
   "license": "MIT",
   "workspaces": [
     "shared",

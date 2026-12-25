@@ -44,12 +44,12 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
   await app.listen({ port: config.port, host: config.host });
-  const mode = config.llmApiKey ? `OpenAI-compat (${config.llmModel})` : 'Zero-Key Smart Demo Agent';
+  const mode = config.llmApiKey ? `OpenAI-compat (${config.llmModel})` : 'Smart Demo (local, no API key)';
   const auth = config.twilioAuthToken ? 'ENFORCED' : 'open (dev mode)';
-  console.log(`[opsline] Voice Incident Commander listening on http://${config.host}:${config.port}`);
+  console.log(`[opsline] listening on http://${config.host}:${config.port}`);
   console.log(`[opsline] Twilio TwiML Webhook : POST /twilio/voice (signature: ${auth})`);
   console.log(`[opsline] ConversationRelay WS : WS   /ws/voice`);
-  console.log(`[opsline] War-Room Dashboard WS: WS   /ws/dashboard`);
+  console.log(`[opsline] Dashboard WS         : WS   /ws/dashboard`);
   console.log(`[opsline] Voice Engine Mode    : ${mode}`);
 }
 

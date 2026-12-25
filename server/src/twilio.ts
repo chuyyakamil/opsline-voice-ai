@@ -43,10 +43,10 @@ export function buildWelcomeGreeting(incidents: Incident[]): string {
   const active = incidents.filter((inc) => inc.status !== 'mitigated');
   const sev1 = active.find((inc) => inc.severity === 'SEV-1') ?? active[0];
   if (!sev1) {
-    return 'OpsLine Incident Commander online. All production services are currently nominal. Ask for a status check anytime.';
+    return 'OpsLine is online. No open incidents. Ask for a status check anytime.';
   }
   const errPct = sev1.metrics.errorRatePct.toFixed(1);
-  return `OpsLine Incident Commander online. Active ${sev1.severity} on ${sev1.service.replaceAll('-', ' ')} at ${errPct} percent errors. Say status, inspect logs, or ask for a deploy diff.`;
+  return `OpsLine is online. Active ${sev1.severity} on ${sev1.service.replaceAll('-', ' ')} at ${errPct} percent errors. Say status, inspect logs, or ask for a deploy diff.`;
 }
 
 export function buildConversationRelayTwiml(params: {

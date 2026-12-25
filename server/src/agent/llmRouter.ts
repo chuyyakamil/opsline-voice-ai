@@ -1,7 +1,7 @@
 import type { ToolName } from '@opsline/shared';
 import type { OpsLineConfig } from '../config.js';
 import type { IncidentEngine } from '../incidentEngine.js';
-import { runSmartDemoAgent } from './smartDemoAgent.js';
+import { isSpokenConfirmation, runSmartDemoAgent } from './smartDemoAgent.js';
 import { OPENAI_TOOL_SCHEMAS, OPSLINE_SYSTEM_PROMPT } from './tools.js';
 
 export interface ChatMessage {
@@ -78,7 +78,7 @@ export async function streamVoiceTurn(params: StreamTurnParams): Promise<StreamT
       if (params.signal.aborted) {
         return { fullText: '', aborted: true, focusedIncidentId: params.focusedIncidentId };
       }
-      // Graceful fallback to Smart Demo Voice Agent if external LLM errors out
+      // Fall back to the local agent if the LLM errors out
       console.warn('[opsline] LLM API fallback to Smart Demo Agent:', err instanceof Error ? err.message : String(err));
     }
   }
@@ -133,13 +133,19 @@ async function streamSmartDemoTurn(params: StreamTurnParams): Promise<StreamTurn
 }
 
 async function streamOpenAiCompatibleTurn(params: StreamTurnParams): Promise<StreamTurnOutcome> {
-  const { callSid, focusedIncidentId, history, engine, config, signal, onToken } = params;
+  const { callSid, utterance, focusedIncidentId, history, engine, config, signal, onToken } = params;
   const endpoint = `${config.llmBaseUrl}/chat/completions`;
 
   const messages: ChatMessage[] = [
     { role: 'system', content: OPSLINE_SYSTEM_PROMPT },
     ...history,
   ];
+
+  // The model can ask for execute_rollback at any time. Only the caller can approve it,
+  // and only for a gate that was armed before this turn.
+  const gate = engine.getPendingApproval();
+  const approvedGateId =
+    gate?.status === 'pending' && isSpokenConfirmation(utterance) ? gate.id : null;
 
   // Up to 2 rounds: (1) tool-call round -> execute tools -> (2) streamed spoken response
   let currentFocus = focusedIncidentId;
@@ -185,8 +191,7 @@ async function streamOpenAiCompatibleTurn(params: StreamTurnParams): Promise<Str
       };
     }
 
-    // Execute requested tools deterministically against IncidentEngine
-    messages.push({
+        messages.push({
       role: 'assistant',
       content: parsed.content || '',
       tool_calls: parsed.toolCalls,
@@ -204,6 +209,20 @@ async function streamOpenAiCompatibleTurn(params: StreamTurnParams): Promise<Str
         if (resolved) currentFocus = resolved;
       }
       const toolName = tc.function.name as ToolName;
+      if (toolName === 'execute_rollback') {
+        if (!approvedGateId || engine.getPendingApproval()?.id !== approvedGateId) {
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: JSON.stringify({
+              error: 'CALLER_CONFIRMATION_REQUIRED',
+              message: 'Ask the caller to press 1 or say confirm rollback.',
+            }),
+          });
+          continue;
+        }
+        args.verifiedBy = 'spoken_confirm';
+      }
       const result = engine.executeTool(callSid, toolName, args);
       messages.push({
         role: 'tool',

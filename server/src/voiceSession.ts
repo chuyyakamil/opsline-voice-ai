@@ -124,7 +124,7 @@ export class VoiceSessionHandler {
       turnId: 'setup',
       callSid,
       role: 'system',
-      text: `Twilio ConversationRelay connected (${source.toUpperCase()} · ${this.session.from} -> ${this.session.to})`,
+      text: `ConversationRelay connected (${source}, ${this.session.from} to ${this.session.to})`,
       timestamp: new Date().toISOString(),
     };
     this.hub.addTranscriptEntry(sysEntry);
@@ -159,10 +159,7 @@ export class VoiceSessionHandler {
     this.promptBuffer = '';
 
     // Cancel any in-flight speech if caller spoke a new turn before an explicit interrupt arrived
-    if (this.activeTurn) {
-      this.activeTurn.abortController.abort();
-      this.activeTurn = null;
-    }
+    this.cancelActiveTurn();
 
     const turnId = `TURN-${crypto.randomBytes(3).toString('hex')}`;
     const promptReceivedPerf = performance.now();
@@ -289,7 +286,7 @@ export class VoiceSessionHandler {
       this.activeTurn = null;
       session.activeTurnId = null;
 
-      // Sync conversation history with exact text caller heard before interrupting!
+      // Keep only what the caller heard in the history
       if (heard) {
         this.history.push({
           role: 'assistant',
@@ -316,7 +313,7 @@ export class VoiceSessionHandler {
         turnId: `INT-${crypto.randomBytes(2).toString('hex')}`,
         callSid: session.callSid,
         role: 'system',
-        text: `Barge-in interrupt captured at ${msg.durationUntilInterruptMs ?? 0}ms${heard ? ` ("${heard}")` : ''}`,
+        text: `Caller interrupted at ${msg.durationUntilInterruptMs ?? 0} ms, after the reply was sent${heard ? ` ("${heard}")` : ''}`,
         interrupted: true,
         utteranceUntilInterrupt: heard,
         durationUntilInterruptMs: msg.durationUntilInterruptMs,
@@ -333,11 +330,8 @@ export class VoiceSessionHandler {
     if (!digit) return;
 
     // Immediately interrupt active playback when caller presses keypad digit
-    if (this.activeTurn) {
-      this.activeTurn.abortController.abort();
-      this.activeTurn = null;
-      session.activeTurnId = null;
-    }
+    this.cancelActiveTurn();
+    session.activeTurnId = null;
 
     session.dtmfCount += 1;
     const turnId = `DTMF-${crypto.randomBytes(3).toString('hex')}`;
@@ -351,10 +345,10 @@ export class VoiceSessionHandler {
       dtmfDigit: digit,
       text:
         digit === '1' && pending?.status === 'pending'
-          ? `Keypad DTMF [1] — CONFIRM rollback ${pending.service} (${pending.fromVersion} -> ${pending.toVersion})`
+          ? `Confirm rollback of ${pending.service} (${pending.fromVersion} -> ${pending.toVersion})`
           : digit === '0' && pending?.status === 'pending'
-            ? `Keypad DTMF [0] — ABORT rollback ${pending.service}`
-            : `Keypad DTMF [${digit}]`,
+            ? `Abort rollback of ${pending.service}`
+            : `Keypad ${digit}`,
       timestamp: new Date().toISOString(),
     });
     this.hub.setActiveCall(session);
@@ -475,11 +469,16 @@ export class VoiceSessionHandler {
     });
   }
 
+  private cancelActiveTurn(): void {
+    const active = this.activeTurn;
+    if (!active) return;
+    active.abortController.abort();
+    this.activeTurn = null;
+    this.hub.finalizeTranscriptEntry(active.transcriptId, active.emittedText);
+  }
+
   private cleanupOnDisconnect(): void {
-    if (this.activeTurn) {
-      this.activeTurn.abortController.abort();
-      this.activeTurn = null;
-    }
+    this.cancelActiveTurn();
     if (this.session && this.session.status === 'connected') {
       this.session.status = 'ended';
       this.session.endedAt = new Date().toISOString();

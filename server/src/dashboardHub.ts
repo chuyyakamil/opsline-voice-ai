@@ -4,7 +4,7 @@ import type {
   RuntimeConfigInfo,
   TranscriptEntry,
   VoiceCallSession,
-  WarRoomSnapshot,
+  ConsoleSnapshot,
 } from '@opsline/shared';
 import type { IncidentEngine } from './incidentEngine.js';
 
@@ -104,7 +104,7 @@ export class DashboardHub {
     this.broadcast({ type: 'snapshot', payload: this.getSnapshot() });
   }
 
-  getSnapshot(): WarRoomSnapshot {
+  getSnapshot(): ConsoleSnapshot {
     return {
       incidents: this.engine.getIncidents(),
       activeCall: this.getActiveCall(),

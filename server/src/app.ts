@@ -79,7 +79,7 @@ export async function createOpsLineServer(
   await app.register(formbody);
   await app.register(websocket);
 
-  // Health & War-Room State APIs
+  // Health and state
   app.get('/api/health', async () => {
     const incidents = engine.getIncidents();
     const activeIncidents = incidents.filter((i) => i.status !== 'mitigated').length;
@@ -173,12 +173,12 @@ export async function createOpsLineServer(
     });
   });
 
-  // Companion War-Room Live Telemetry WebSocket Endpoint
+  // Dashboard event stream
   app.get('/ws/dashboard', { websocket: true }, (socket) => {
     hub.addClient(socket);
   });
 
-  // Serve built React War-Room frontend when present
+  // Serve the built web app when present
   const webDistCandidates = [
     path.resolve(__dirname, '../../web/dist'),
     path.resolve(__dirname, '../../../web/dist'),
@@ -203,7 +203,7 @@ export async function createOpsLineServer(
     });
   }
 
-  // Periodic realistic telemetry tick loop (disabled if interval <= 0)
+  // Simulated telemetry tick (disabled if interval <= 0)
   let telemetryTimer: ReturnType<typeof setInterval> | null = null;
   if (config.telemetryIntervalMs > 0) {
     telemetryTimer = setInterval(() => {

@@ -7,6 +7,14 @@ export interface SmartAgentTurnResult {
   handoffReason?: string;
 }
 
+const SPOKEN_ABORT = /\b(abort|cancel|stop|hold off|never mind|do not|don't)\b/;
+const SPOKEN_CONFIRM = /\b(confirm|approve|yes execute|go ahead|do it|execute rollback|confirmed)\b/;
+
+export function isSpokenConfirmation(utterance: string): boolean {
+  const lower = utterance.toLowerCase();
+  return SPOKEN_CONFIRM.test(lower) && !SPOKEN_ABORT.test(lower);
+}
+
 export function runSmartDemoAgent(params: {
   callSid: string;
   utterance: string;
@@ -17,7 +25,7 @@ export function runSmartDemoAgent(params: {
   const text = utterance.trim();
   const lower = text.toLowerCase();
 
-  // Detect if caller explicitly named another service or incident (e.g. barge-in redirect!)
+  // Detect if caller explicitly named another service or incident
   let focused = params.focusedIncidentId;
   const explicitlyMentioned = detectMentionedIncident(lower);
   if (explicitlyMentioned) {
@@ -31,7 +39,7 @@ export function runSmartDemoAgent(params: {
     const incidents = engine.getIncidents();
     const mitigatedCount = incidents.filter((i) => i.status === 'mitigated').length;
     return {
-      replyText: `Copy that. ${mitigatedCount} incident${mitigatedCount === 1 ? '' : 's'} mitigated and war-room timeline archived. Closing the OpsLine bridge now.`,
+      replyText: `Copy that. ${mitigatedCount} incident${mitigatedCount === 1 ? '' : 's'} mitigated. Closing the call now.`,
       focusedIncidentId: focused,
       shouldEndCall: true,
       handoffReason: 'caller_completed',
@@ -40,14 +48,14 @@ export function runSmartDemoAgent(params: {
 
   // 2. If a 2-step rollback gate is pending, check for verbal confirm or abort
   if (pending && pending.status === 'pending') {
-    if (/\b(abort|cancel|stop|hold off|never mind|do not|don't)\b/.test(lower)) {
+    if (SPOKEN_ABORT.test(lower)) {
       engine.abortPendingApproval('spoken_abort');
       return {
         replyText: `Rollback aborted for ${pending.service.replaceAll('-', ' ')}. Production remains on ${pending.fromVersion}. What should we inspect next?`,
         focusedIncidentId: pending.incidentId,
       };
     }
-    if (/\b(confirm|approve|yes execute|go ahead|do it|execute rollback|confirmed)\b/.test(lower)) {
+    if (SPOKEN_CONFIRM.test(lower)) {
       const res = engine.executeTool(callSid, 'execute_rollback', {
         incidentId: pending.incidentId,
         verifiedBy: 'spoken_confirm',
@@ -61,12 +69,12 @@ export function runSmartDemoAgent(params: {
     }
   }
 
-  // 3. Rollback request -> ALWAYS arms 2-step DTMF verification gate first!
+  // 3. Rollback request arms the gate, never executes
   if (/\b(roll\s*back|rollback|revert|undo deploy|previous version)\b/.test(lower)) {
     const targetId = explicitlyMentioned ?? focused;
     const res = engine.executeTool(callSid, 'request_rollback', {
       incidentId: targetId,
-      reason: `Voice commander requested rollback via OpsLine: "${text}"`,
+      reason: `Caller asked for rollback: "${text}"`,
     });
     if (res.output.alreadyMitigated) {
       return {
@@ -120,12 +128,12 @@ export function runSmartDemoAgent(params: {
     });
     const dispatch = res.output.dispatch as { responder: string; team: string };
     return {
-      replyText: `Paged ${dispatch.responder} from ${dispatch.team} for ${targetId}. They have the live telemetry timeline on their console.`,
+      replyText: `Paged ${dispatch.responder} from ${dispatch.team} for ${targetId}. The page includes the incident ID.`,
       focusedIncidentId: targetId,
     };
   }
 
-  // 6. Status page / war-room update
+  // 6. Status page update
   if (/\b(status update|post update|status page|notify customers|publish|comms)\b/.test(lower)) {
     const targetId = explicitlyMentioned ?? focused;
     const res = engine.executeTool(callSid, 'post_status_update', {
@@ -139,7 +147,7 @@ export function runSmartDemoAgent(params: {
     };
   }
 
-  // 7. Inspect logs / latency / root cause / specific service query (including mid-sentence barge-in redirect!)
+  // 7. Inspect logs / latency / root cause / specific service query
   if (
     /\b(log|logs|error|errors|latency|p99|database|postgres|pool|redis|cache|checkout|inspect|check|why|root cause|failing|spike|metrics|health)\b/.test(
       lower,
@@ -184,7 +192,7 @@ export function runSmartDemoAgent(params: {
 
   if (active.length === 0) {
     return {
-      replyText: 'All production incidents are currently mitigated and metrics are nominal. Say post status update or goodbye to close the bridge.',
+      replyText: 'All production incidents are currently mitigated and metrics are nominal. Say post status update or goodbye to end the call.',
       focusedIncidentId: focused,
     };
   }
