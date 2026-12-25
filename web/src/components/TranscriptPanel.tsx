@@ -1,13 +1,15 @@
 import { useEffect, useRef } from 'react';
-import type { TranscriptEntry, VoiceCallSession } from '@opsline/shared';
+import type { RuntimeConfigInfo, TranscriptEntry, VoiceCallSession } from '@opsline/shared';
 import { clock } from '../format.ts';
 
 interface TranscriptPanelProps {
   transcript: TranscriptEntry[];
   call: VoiceCallSession | null;
+  llmMode?: RuntimeConfigInfo['llmMode'];
 }
 
-export function TranscriptPanel({ transcript, call }: TranscriptPanelProps) {
+export function TranscriptPanel({ transcript, call, llmMode }: TranscriptPanelProps) {
+  const ttftNote = llmMode === 'smart-demo' ? ' (local demo)' : '';
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -22,14 +24,14 @@ export function TranscriptPanel({ transcript, call }: TranscriptPanelProps) {
           Call transcript
         </h2>
         <dl className="flex gap-4 text-xs text-ink-2">
-          <Stat label="First token" value={call?.avgTtftMs != null ? `${call.avgTtftMs} ms avg` : 'none yet'} />
+          <Stat label="First token" value={call?.avgTtftMs != null ? `${call.avgTtftMs} ms avg${ttftNote}` : 'none yet'} />
           <Stat label="Interruptions" value={String(call?.bargeInCount ?? 0)} />
         </dl>
       </header>
       <div ref={scrollRef} className="max-h-[420px] flex-1 overflow-y-auto lg:max-h-none" tabIndex={0}>
         {transcript.length === 0 ? (
           <p className="px-4 py-6 text-[13px] text-ink-2">
-            No call yet. Run step 1 in the call simulator, or dial the Twilio number.
+            No call yet. Run step 1 in the call simulator.
           </p>
         ) : (
           <ol className="divide-y divide-line">

@@ -8,8 +8,9 @@ import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import type { RuntimeConfigInfo } from '@opsline/shared';
 import { loadConfig, type OpsLineConfig } from './config.js';
-import { IncidentEngine } from './incidentEngine.js';
-import { DashboardHub } from './dashboardHub.js';
+import type { IncidentEngine } from './incidentEngine.js';
+import type { DashboardHub } from './dashboardHub.js';
+import { SessionRegistry } from './sessionRegistry.js';
 import { VoiceSessionHandler } from './voiceSession.js';
 import {
   buildConversationRelayTwiml,
@@ -24,8 +25,15 @@ export interface OpsLineServerContext {
   config: OpsLineConfig;
   engine: IncidentEngine;
   hub: DashboardHub;
+  sessions: SessionRegistry;
   stopTelemetry: () => void;
 }
+
+interface SessionQuery {
+  Querystring: { session?: string | string[] };
+}
+
+const SESSIONS_FULL = 'All demo sessions are in use, try again shortly';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -43,33 +51,9 @@ export async function createOpsLineServer(
     dashboardPath: '/ws/dashboard',
   };
 
-  let hub!: DashboardHub;
-
-  const engine = new IncidentEngine({
-    onIncidentUpdated: (incident) => {
-      hub?.broadcast({ type: 'incident_updated', payload: { incident } });
-    },
-    onApprovalUpdated: (pendingApproval) => {
-      hub?.broadcast({ type: 'approval_updated', payload: { pendingApproval } });
-    },
-    onToolInvoked: (event) => {
-      hub?.broadcast({ type: 'tool_invoked', payload: { event } });
-    },
-    onStatusUpdatePosted: (update) => {
-      hub?.broadcast({ type: 'status_update_posted', payload: { update } });
-    },
-    onPageDispatched: (dispatch) => {
-      hub?.broadcast({ type: 'page_dispatched', payload: { dispatch } });
-    },
-    onTelemetryTick: (incidents) => {
-      hub?.broadcast({
-        type: 'telemetry_tick',
-        payload: { incidents, serverTime: new Date().toISOString() },
-      });
-    },
-  });
-
-  hub = new DashboardHub(engine, runtimeConfig);
+  const sessions = new SessionRegistry(runtimeConfig);
+  // Twilio calls carry no session, so they always land in the default one
+  const { engine, hub } = sessions.defaultSession;
 
   const app = Fastify({
     logger: false,
@@ -77,7 +61,7 @@ export async function createOpsLineServer(
 
   await app.register(cors, { origin: true });
   await app.register(formbody);
-  await app.register(websocket);
+  await app.register(websocket, { options: { maxPayload: 16 * 1024 } });
 
   // Health and state
   app.get('/api/health', async () => {
@@ -90,17 +74,24 @@ export async function createOpsLineServer(
       llmMode: runtimeConfig.llmMode,
       twilioAuthEnforced: runtimeConfig.twilioAuthEnforced,
       activeIncidents,
-      dashboardClients: hub.getClientCount(),
+      dashboardClients: sessions.all().reduce((n, s) => n + s.hub.getClientCount(), 0),
+      sessions: sessions.size,
       activeCallStatus: hub.getActiveCall()?.status ?? 'idle',
     };
   });
 
-  app.get('/api/state', async () => hub.getSnapshot());
+  app.get<SessionQuery>('/api/state', async (req, reply) => {
+    const session = sessions.acquire(req.query.session);
+    if (!session) return reply.code(503).send({ error: SESSIONS_FULL });
+    return session.hub.getSnapshot();
+  });
 
-  app.post('/api/incidents/reset', async () => {
-    engine.reset();
-    hub.resetSessionTranscript();
-    return { ok: true, snapshot: hub.getSnapshot() };
+  app.post<SessionQuery>('/api/incidents/reset', async (req, reply) => {
+    const session = sessions.acquire(req.query.session);
+    if (!session) return reply.code(503).send({ error: SESSIONS_FULL });
+    session.engine.reset();
+    session.hub.resetSessionTranscript();
+    return { ok: true, snapshot: session.hub.getSnapshot() };
   });
 
   app.get('/api/twiml-preview', async (req) => {
@@ -164,18 +155,30 @@ export async function createOpsLineServer(
   app.get('/twilio/voice', handleTwilioVoiceWebhook);
 
   // Twilio <ConversationRelay> WebSocket Endpoint
-  app.get('/ws/voice', { websocket: true }, (socket) => {
+  app.get<SessionQuery>('/ws/voice', { websocket: true }, (socket, req) => {
+    const session = sessions.acquire(req.query.session);
+    if (!session) {
+      socket.close(1013, SESSIONS_FULL);
+      return;
+    }
+    sessions.attach(session, socket);
     new VoiceSessionHandler({
       socket,
-      engine,
-      hub,
+      engine: session.engine,
+      hub: session.hub,
       config,
     });
   });
 
   // Dashboard event stream
-  app.get('/ws/dashboard', { websocket: true }, (socket) => {
-    hub.addClient(socket);
+  app.get<SessionQuery>('/ws/dashboard', { websocket: true }, (socket, req) => {
+    const session = sessions.acquire(req.query.session);
+    if (!session) {
+      socket.close(1013, SESSIONS_FULL);
+      return;
+    }
+    sessions.attach(session, socket);
+    session.hub.addClient(socket);
   });
 
   // Serve the built web app when present
@@ -207,10 +210,13 @@ export async function createOpsLineServer(
   let telemetryTimer: ReturnType<typeof setInterval> | null = null;
   if (config.telemetryIntervalMs > 0) {
     telemetryTimer = setInterval(() => {
-      engine.tickTelemetry();
+      for (const session of sessions.all()) session.engine.tickTelemetry();
     }, config.telemetryIntervalMs);
     telemetryTimer.unref();
   }
+
+  const sweepTimer = setInterval(() => sessions.sweep(), 60_000);
+  sweepTimer.unref();
 
   const stopTelemetry = () => {
     if (telemetryTimer) {
@@ -221,7 +227,8 @@ export async function createOpsLineServer(
 
   app.addHook('onClose', async () => {
     stopTelemetry();
+    clearInterval(sweepTimer);
   });
 
-  return { app, config, engine, hub, stopTelemetry };
+  return { app, config, engine, hub, sessions, stopTelemetry };
 }

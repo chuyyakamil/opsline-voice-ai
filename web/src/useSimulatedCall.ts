@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ConversationRelayInboundMessage, ConversationRelayOutboundMessage } from '@opsline/shared';
+import { withSession } from './session.ts';
 
 export interface WireFrame {
   id: number;
@@ -74,7 +75,7 @@ export function useSimulatedCall() {
   const connect = useCallback(() => {
     if (wsRef.current) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/voice`);
+    const ws = new WebSocket(`${proto}//${window.location.host}${withSession('/ws/voice')}`);
     wsRef.current = ws;
     setState('connecting');
     setFailed(false);

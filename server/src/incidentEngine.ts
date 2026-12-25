@@ -31,6 +31,7 @@ export interface IncidentEngineListeners {
 }
 
 const HISTORY_LIMIT = 30;
+const MAX_EVENTS = 60;
 
 function seededHistory(
   baseError: number,
@@ -634,6 +635,7 @@ export class IncidentEngine {
           pagedAt: new Date().toISOString(),
         };
         this.pages.unshift(dispatch);
+        if (this.pages.length > MAX_EVENTS) this.pages.pop();
         if (inc) {
           inc.pagesSent += 1;
           this.listeners.onIncidentUpdated?.({ ...inc });
@@ -664,6 +666,7 @@ export class IncidentEngine {
           postedAt: new Date().toISOString(),
         };
         this.statusUpdates.unshift(update);
+        if (this.statusUpdates.length > MAX_EVENTS) this.statusUpdates.pop();
         this.listeners.onStatusUpdatePosted?.(update);
         summary = `Posted ${audience} status update for ${incidentId}`;
         output = { posted: true, update };
@@ -684,7 +687,7 @@ export class IncidentEngine {
       timestamp: new Date().toISOString(),
     };
     this.toolEvents.unshift(event);
-    if (this.toolEvents.length > 60) {
+    if (this.toolEvents.length > MAX_EVENTS) {
       this.toolEvents.pop();
     }
     this.listeners.onToolInvoked?.(event);

@@ -22,6 +22,8 @@ Open `http://localhost:3001`. No API key or phone is needed. In the call simulat
 
 The simulator opens the same `/ws/voice` WebSocket as Twilio and sends the same message types. The "Protocol frames" section shows the raw JSON.
 
+Each browser tab gets its own session, passed as `?session=<id>` to both WebSockets, `/api/state` and the reset endpoint. Incidents, transcript, tool calls and the rollback gate are separate per session. The server keeps at most 64 sessions in memory and drops disconnected ones after 30 minutes idle.
+
 For development, `npm run dev` starts the server on `:3001` and Vite on `:5173`.
 
 ## How a call works
@@ -78,7 +80,9 @@ You need a US number with Voice. ConversationRelay does not use SMS, so A2P 10DL
 
 3. In the Twilio console, open your number's voice configuration and set "A call comes in" to `https://<your-tunnel-domain>/twilio/voice`, method POST.
 
-With `TWILIO_AUTH_TOKEN` set, the server rejects webhook requests without a valid `X-Twilio-Signature`. That check covers `POST /twilio/voice` only. The WebSockets and the reset endpoint have no authentication, so treat a public deployment as a demo.
+4. Open `/?session=default` to watch phone calls. Twilio connects without a session ID, so its calls use the shared `default` session.
+
+With `TWILIO_AUTH_TOKEN` set, the server rejects webhook requests without a valid `X-Twilio-Signature`. That check covers `POST /twilio/voice` only. The WebSockets and the reset endpoint have no authentication, and anyone can open the `default` session, so treat a public deployment as a demo.
 
 ## Configuration
 
@@ -96,10 +100,10 @@ With `TWILIO_AUTH_TOKEN` set, the server rejects webhook requests without a vali
 ```bash
 npm run build       # shared types, web bundle, server; run this first
 npm run typecheck
-npm test            # 15 tests
+npm test            # 19 tests
 ```
 
-The integration tests start the server and drive `/ws/voice` over a real WebSocket: a full call through DTMF confirm, a mid-reply interrupt, a DTMF abort and split prompts. The LLM gate test uses a stubbed model response.
+The integration tests start the server and drive `/ws/voice` over a real WebSocket: a full call through DTMF confirm, a mid-reply interrupt, a DTMF abort, split prompts and two isolated sessions. The LLM gate test uses a stubbed model response.
 
 ## License
 

@@ -7,6 +7,7 @@ import { RollbackGate } from './components/RollbackGate.tsx';
 import { ToolTimeline } from './components/ToolTimeline.tsx';
 import { TranscriptPanel } from './components/TranscriptPanel.tsx';
 import { TwilioSetupModal } from './components/TwilioSetupModal.tsx';
+import { withSession } from './session.ts';
 import { useSimulatedCall } from './useSimulatedCall.ts';
 
 export default function App() {
@@ -32,7 +33,7 @@ export default function App() {
     const connect = () => {
       if (closedByUnmount) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws/dashboard`);
+      ws = new WebSocket(`${proto}//${window.location.host}${withSession('/ws/dashboard')}`);
 
       ws.onopen = () => {
         setWsConnected(true);
@@ -157,8 +158,11 @@ export default function App() {
     };
 
     // Covers the gap until the socket sends its first snapshot
-    fetch('/api/state')
-      .then((res) => res.json() as Promise<ConsoleSnapshot>)
+    fetch(withSession('/api/state'))
+      .then((res) => {
+        if (!res.ok) throw new Error(`state ${res.status}`);
+        return res.json() as Promise<ConsoleSnapshot>;
+      })
       .then((data) => setSnapshot((prev) => prev ?? data))
       .catch(() => {});
 
@@ -174,7 +178,7 @@ export default function App() {
   const handleResetDemo = async () => {
     setResetting(true);
     try {
-      const res = await fetch('/api/incidents/reset', { method: 'POST' });
+      const res = await fetch(withSession('/api/incidents/reset'), { method: 'POST' });
       const data = (await res.json()) as { snapshot?: ConsoleSnapshot };
       if (data.snapshot) {
         setSnapshot(data.snapshot);
@@ -248,7 +252,7 @@ export default function App() {
         </div>
 
         <div className="order-3 flex min-h-0 flex-col gap-3 lg:order-none">
-          <TranscriptPanel transcript={snapshot?.transcript ?? []} call={call} />
+          <TranscriptPanel transcript={snapshot?.transcript ?? []} call={call} llmMode={snapshot?.runtimeConfig.llmMode} />
           <ToolTimeline
             events={snapshot?.toolEvents ?? []}
             statusUpdates={snapshot?.statusUpdates ?? []}

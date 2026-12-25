@@ -73,6 +73,13 @@ export function TwilioSetupModal({ open, onClose }: TwilioSetupModalProps) {
             <code className="font-mono text-xs">.env</code>, then restart.
           </li>
           <li>In the Twilio console, set "A call comes in" on your number to the webhook below, method POST.</li>
+          <li>
+            Open{' '}
+            <a className="underline" href="/?session=default">
+              the phone call console
+            </a>{' '}
+            to watch calls to that number. Other tabs each get a private simulator session.
+          </li>
         </ol>
 
         <dl className="mt-5 space-y-3 text-xs">
