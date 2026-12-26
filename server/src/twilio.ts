@@ -49,6 +49,9 @@ export function buildWelcomeGreeting(incidents: Incident[]): string {
   return `OpsLine is online. Active ${sev1.severity} on ${sev1.service.replaceAll('-', ' ')} at ${errPct} percent errors. Say status, inspect logs, or ask for a deploy diff.`;
 }
 
+const SRE_STT_HINTS =
+  'OpsLine, checkout API, Postgres, PgBouncer, Redis, rollback, deploy diff, SEV-1, SEV-2, p99, latency';
+
 export function buildConversationRelayTwiml(params: {
   wsUrl: string;
   welcomeGreeting: string;
@@ -59,7 +62,7 @@ export function buildConversationRelayTwiml(params: {
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<Response>',
     '  <Connect>',
-    `    <ConversationRelay url="${escapeXmlAttr(wsUrl)}" welcomeGreeting="${escapeXmlAttr(welcomeGreeting)}" dtmfDetection="true" interruptible="any" interruptSensitivity="high" speechTimeout="auto" voice="${escapeXmlAttr(config.twilioVoice)}" ttsProvider="${escapeXmlAttr(config.twilioTtsProvider)}" transcriptionProvider="${escapeXmlAttr(config.twilioSttProvider)}" />`,
+    `    <ConversationRelay url="${escapeXmlAttr(wsUrl)}" welcomeGreeting="${escapeXmlAttr(welcomeGreeting)}" welcomeGreetingInterruptible="true" dtmfDetection="true" interruptible="any" interruptSensitivity="high" speechTimeout="auto" hints="${escapeXmlAttr(SRE_STT_HINTS)}" voice="${escapeXmlAttr(config.twilioVoice)}" ttsProvider="${escapeXmlAttr(config.twilioTtsProvider)}" transcriptionProvider="${escapeXmlAttr(config.twilioSttProvider)}" />`,
     '  </Connect>',
     '</Response>',
   ].join('\n');

@@ -8,7 +8,8 @@ export interface SmartAgentTurnResult {
 }
 
 const SPOKEN_ABORT = /\b(abort|cancel|stop|hold off|never mind|do not|don't)\b/;
-const SPOKEN_CONFIRM = /\b(confirm|approve|yes execute|go ahead|do it|execute rollback|confirmed)\b/;
+const SPOKEN_CONFIRM =
+  /\b(confirm|confirmed|approve|approved|yes execute|execute rollback|do it)\b|\bgo ahead(?: and)? (?:roll\s*back|rollback|revert|execute)\b/;
 
 export function isSpokenConfirmation(utterance: string): boolean {
   const lower = utterance.toLowerCase();
@@ -144,6 +145,31 @@ export function runSmartDemoAgent(params: {
     return {
       replyText: `Published external status update for ${targetId}: ${update.message}`,
       focusedIncidentId: targetId,
+    };
+  }
+
+  // 6b. Voice-first incident recap / timeline / pages summary
+  if (/\b(summary|recap|timeline|who was paged|what have we done|actions taken)\b/.test(lower)) {
+    const incidents = engine.getIncidents();
+    const mitigated = incidents.filter((i) => i.status === 'mitigated');
+    const active = incidents.filter((i) => i.status !== 'mitigated');
+    const pages = engine.getPages();
+    const updates = engine.getStatusUpdates();
+    const parts: string[] = [
+      `${mitigated.length} of ${incidents.length} incidents mitigated`,
+    ];
+    if (active.length > 0) {
+      parts.push(`still open: ${active.map((i) => `${i.id} on ${i.service.replaceAll('-', ' ')}`).join(' and ')}`);
+    }
+    if (pages.length > 0) {
+      parts.push(`${pages.length} page${pages.length === 1 ? '' : 's'} dispatched (${pages[0]!.responder})`);
+    }
+    if (updates.length > 0) {
+      parts.push(`${updates.length} status update${updates.length === 1 ? '' : 's'} posted`);
+    }
+    return {
+      replyText: `Incident recap: ${parts.join('. ')}. What would you like to tackle next?`,
+      focusedIncidentId: focused,
     };
   }
 

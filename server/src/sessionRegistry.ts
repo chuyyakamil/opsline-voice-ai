@@ -18,6 +18,7 @@ export interface ConsoleSession {
 export interface SessionRegistryOptions {
   maxSessions?: number;
   idleTtlMs?: number;
+  approvalTtlMs?: number;
   now?: () => number;
 }
 
@@ -33,12 +34,14 @@ export class SessionRegistry {
   private runtimeConfig: RuntimeConfigInfo;
   private maxSessions: number;
   private idleTtlMs: number;
+  private approvalTtlMs: number;
   private now: () => number;
 
   constructor(runtimeConfig: RuntimeConfigInfo, options: SessionRegistryOptions = {}) {
     this.runtimeConfig = runtimeConfig;
     this.maxSessions = options.maxSessions ?? 64;
     this.idleTtlMs = options.idleTtlMs ?? 30 * 60_000;
+    this.approvalTtlMs = options.approvalTtlMs ?? 90_000;
     this.now = options.now ?? Date.now;
     this.defaultSession = this.create(DEFAULT_SESSION_ID);
   }
@@ -122,7 +125,7 @@ export class SessionRegistry {
           payload: { incidents, serverTime: new Date().toISOString() },
         });
       },
-    });
+    }, { approvalTtlMs: this.approvalTtlMs, now: this.now });
     hub = new DashboardHub(engine, this.runtimeConfig);
 
     const session: ConsoleSession = { id, engine, hub, sockets: new Set(), lastUsedAt: this.now() };

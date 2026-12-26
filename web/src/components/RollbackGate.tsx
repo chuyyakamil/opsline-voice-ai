@@ -86,5 +86,7 @@ function resolvedBy(source?: string): string {
   if (source === 'dtmf_0') return 'Aborted with key 0';
   if (source === 'spoken_confirm') return 'Confirmed by voice';
   if (source === 'spoken_abort') return 'Aborted by voice';
+  if (source === 'timeout') return 'Expired (timed out)';
+  if (source === 'call_ended') return 'Expired (call ended)';
   return 'Resolved';
 }

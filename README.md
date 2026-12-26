@@ -57,6 +57,7 @@ Phone -> Twilio number -> POST /twilio/voice   returns TwiML with <ConversationR
 | `check_deploy_diff` | Returns the last deploy: commit, summary and diff |
 | `request_rollback` | Arms the rollback gate |
 | `execute_rollback` | Rolls back once the caller has approved |
+| `abort_rollback` | Cancels a pending rollback without mutating state |
 | `page_secondary_oncall` | Records a page to the secondary on-call |
 | `post_status_update` | Records an internal or external status post |
 
@@ -82,7 +83,7 @@ You need a US number with Voice. ConversationRelay does not use SMS, so A2P 10DL
 
 4. Open `/?session=default` to watch phone calls. Twilio connects without a session ID, so its calls use the shared `default` session.
 
-With `TWILIO_AUTH_TOKEN` set, the server rejects webhook requests without a valid `X-Twilio-Signature`. That check covers `POST /twilio/voice` only. The WebSockets and the reset endpoint have no authentication, and anyone can open the `default` session, so treat a public deployment as a demo.
+With `TWILIO_AUTH_TOKEN` set, the server rejects webhook requests without a valid `X-Twilio-Signature` on both `POST` and `GET /twilio/voice`. The WebSockets and the reset endpoint have no authentication, and anyone can open the `default` session, so treat a public deployment as a demo.
 
 ## Configuration
 
@@ -92,6 +93,9 @@ With `TWILIO_AUTH_TOKEN` set, the server rejects webhook requests without a vali
 | `PUBLIC_BASE_URL` | request host | Base for the `wss://` URL in the TwiML |
 | `TWILIO_AUTH_TOKEN` | unset | Turns on webhook signature checks |
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | unset, OpenAI, `gpt-4o-mini` | LLM mode |
+| `LLM_TIMEOUT_MS` | `6000` | Per-request timeout before Smart Demo fallback |
+| `APPROVAL_TTL_MS` | `90000` | Rollback approval gate expiration TTL |
+| `WS_PING_INTERVAL_MS` | `25000` | Voice WebSocket keepalive ping interval |
 | `STREAM_TOKEN_DELAY_MS` | `28` | Delay between Smart Demo chunks |
 | `TWILIO_VOICE`, `TWILIO_TTS_PROVIDER`, `TWILIO_STT_PROVIDER` | `en-US-Journey-D`, `Google`, `Deepgram` | Speech settings in the TwiML |
 
@@ -100,7 +104,7 @@ With `TWILIO_AUTH_TOKEN` set, the server rejects webhook requests without a vali
 ```bash
 npm run build       # shared types, web bundle, server; run this first
 npm run typecheck
-npm test            # 19 tests
+npm test            # 27 tests
 ```
 
 The integration tests start the server and drive `/ws/voice` over a real WebSocket: a full call through DTMF confirm, a mid-reply interrupt, a DTMF abort, split prompts and two isolated sessions. The LLM gate test uses a stubbed model response.

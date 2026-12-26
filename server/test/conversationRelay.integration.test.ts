@@ -412,4 +412,176 @@ describe('OpsLine ConversationRelay Full WebSocket & HTTP Integration', () => {
 
     voiceWs.close();
   });
+
+  it('enforces X-Twilio-Signature on GET /twilio/voice as well as POST', async () => {
+    const authToken = 'secret_get_webhook_token';
+    ctx = await createOpsLineServer({
+      twilioAuthToken: authToken,
+      publicBaseUrl: 'https://opsline.test.dev',
+      telemetryIntervalMs: 0,
+      streamTokenDelayMs: 0,
+    });
+
+    const unsignedGet = await ctx.app.inject({
+      method: 'GET',
+      url: '/twilio/voice?CallSid=CA999',
+    });
+    expect(unsignedGet.statusCode).toBe(403);
+
+    const sig = computeTwilioSignature(authToken, 'https://opsline.test.dev/twilio/voice?CallSid=CA999', {});
+    const signedGet = await ctx.app.inject({
+      method: 'GET',
+      url: '/twilio/voice?CallSid=CA999',
+      headers: { 'x-twilio-signature': sig },
+    });
+    expect(signedGet.statusCode).toBe(200);
+    expect(signedGet.body).toContain('<ConversationRelay');
+    expect(signedGet.body).toContain('welcomeGreetingInterruptible="true"');
+  });
+
+  it('preserves pivoted incident focus on barge-in, expires gate on disconnect, and answers voice recap', async () => {
+    ctx = await createOpsLineServer({
+      twilioAuthToken: '',
+      telemetryIntervalMs: 0,
+      streamTokenDelayMs: 25,
+    });
+
+    const address = await ctx.app.listen({ port: 0, host: '127.0.0.1' });
+    const wsBase = address.replace(/^http/, 'ws');
+    const voiceWs = await openWs(`${wsBase}/ws/voice`);
+
+    voiceWs.send(
+      JSON.stringify({
+        type: 'setup',
+        sessionId: 'VX-FOCUS',
+        callSid: 'CA-FOCUS-01',
+      }),
+    );
+
+    // Start slow reply on INC-4023 (Redis), barge in immediately, pivot to INC-4022 (Postgres)
+    await new Promise<void>((resolve) => {
+      let seen = 0;
+      const onMsg = (raw: WebSocket.RawData) => {
+        const frame = JSON.parse(String(raw)) as ConversationRelayOutboundMessage;
+        if (frame.type === 'text' && !frame.last) {
+          seen += 1;
+          if (seen === 2) {
+            voiceWs.off('message', onMsg);
+            voiceWs.send(
+              JSON.stringify({
+                type: 'interrupt',
+                utteranceUntilInterrupt: 'Checking session',
+                durationUntilInterruptMs: 90,
+              }),
+            );
+            resolve();
+          }
+        }
+      };
+      voiceWs.on('message', onMsg);
+      voiceWs.send(
+        JSON.stringify({
+          type: 'prompt',
+          voicePrompt: 'Inspect logs on redis cache',
+          last: true,
+        }),
+      );
+    });
+
+    const dbTurnPromise = collectTurnFrames(voiceWs);
+    voiceWs.send(
+      JSON.stringify({
+        type: 'prompt',
+        voicePrompt: 'Check database latency instead',
+        last: true,
+      }),
+    );
+    const dbTurn = await dbTurnPromise;
+    expect(dbTurn.text).toContain('INC-4022');
+
+    // Follow-up without naming a service MUST resolve to INC-4022 (not aborted INC-4023)
+    const diffPromise = collectTurnFrames(voiceWs);
+    voiceWs.send(
+      JSON.stringify({
+        type: 'prompt',
+        voicePrompt: 'Check the deploy diff',
+        last: true,
+      }),
+    );
+    const diffTurn = await diffPromise;
+    expect(diffTurn.text).toContain('INC-4022');
+    expect(diffTurn.text).toContain('pg-pool-4.2.1');
+
+    // Voice recap summarizes open/mitigated incidents
+    const recapPromise = collectTurnFrames(voiceWs);
+    voiceWs.send(
+      JSON.stringify({
+        type: 'prompt',
+        voicePrompt: 'Give me an incident recap',
+        last: true,
+      }),
+    );
+    const recapTurn = await recapPromise;
+    expect(recapTurn.text.toLowerCase()).toContain('incident recap');
+    expect(recapTurn.text).toContain('0 of 3 incidents mitigated');
+
+    // Arm rollback, then hang up -> pending approval MUST expire with call_ended
+    const stagePromise = collectTurnFrames(voiceWs);
+    voiceWs.send(
+      JSON.stringify({
+        type: 'prompt',
+        voicePrompt: 'Roll back orders db',
+        last: true,
+      }),
+    );
+    await stagePromise;
+    expect(ctx.engine.getPendingApproval()?.status).toBe('pending');
+
+    voiceWs.close();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(ctx.engine.getPendingApproval()?.status).toBe('expired');
+    expect(ctx.engine.getPendingApproval()?.resolvedBy).toBe('call_ended');
+  });
+
+  it('informs caller cleanly when pressing DTMF 1 after approval gate TTL expires', async () => {
+    ctx = await createOpsLineServer({
+      twilioAuthToken: '',
+      telemetryIntervalMs: 0,
+      streamTokenDelayMs: 0,
+      approvalTtlMs: 30,
+    });
+
+    const address = await ctx.app.listen({ port: 0, host: '127.0.0.1' });
+    const wsBase = address.replace(/^http/, 'ws');
+    const voiceWs = await openWs(`${wsBase}/ws/voice`);
+
+    voiceWs.send(
+      JSON.stringify({
+        type: 'setup',
+        sessionId: 'VX-EXP',
+        callSid: 'CA-EXP-01',
+      }),
+    );
+
+    const stagePromise = collectTurnFrames(voiceWs);
+    voiceWs.send(
+      JSON.stringify({
+        type: 'prompt',
+        voicePrompt: 'Roll back checkout API',
+        last: true,
+      }),
+    );
+    await stagePromise;
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    const dtmfPromise = collectTurnFrames(voiceWs);
+    voiceWs.send(JSON.stringify({ type: 'dtmf', digit: '1' }));
+    const dtmfTurn = await dtmfPromise;
+
+    expect(dtmfTurn.text.toLowerCase()).toContain('expired');
+    expect(ctx.engine.getIncident('INC-4021')!.currentVersion).toBe('v2.18.4');
+
+    voiceWs.close();
+  });
 });

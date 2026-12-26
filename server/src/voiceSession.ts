@@ -34,6 +34,7 @@ export class VoiceSessionHandler {
   private history: ChatMessage[] = [];
   private activeTurn: ActiveTurnState | null = null;
   private promptBuffer = '';
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(params: {
     socket: WebSocket;
@@ -45,6 +46,15 @@ export class VoiceSessionHandler {
     this.engine = params.engine;
     this.hub = params.hub;
     this.config = params.config;
+
+    if (this.config.wsPingIntervalMs > 0) {
+      this.pingTimer = setInterval(() => {
+        if (this.socket.readyState === 1) {
+          this.socket.ping();
+        }
+      }, this.config.wsPingIntervalMs);
+      this.pingTimer.unref();
+    }
 
     this.socket.on('message', (data) => {
       void this.handleRawMessage(String(data));
@@ -207,7 +217,7 @@ export class VoiceSessionHandler {
       config: this.config,
       signal: abortController.signal,
       onToken: (token) => {
-        if (abortController.signal.aborted) return;
+        if (abortController.signal.aborted || this.activeTurn?.turnId !== turnId) return;
         let ttftMs: number | undefined;
         if (!turnState.firstTokenEmitted) {
           turnState.firstTokenEmitted = true;
@@ -236,10 +246,9 @@ export class VoiceSessionHandler {
       },
     });
 
-    session.focusedIncidentId = outcome.focusedIncidentId;
-
-    // Only emit final turn terminator if NOT interrupted/aborted
-    if (!abortController.signal.aborted && !outcome.aborted) {
+    // Only commit focus and final turn terminator if this turn is still active and not aborted
+    if (!abortController.signal.aborted && !outcome.aborted && this.activeTurn?.turnId === turnId) {
+      session.focusedIncidentId = outcome.focusedIncidentId;
       this.sendFrame({
         type: 'text',
         token: '',
@@ -248,11 +257,9 @@ export class VoiceSessionHandler {
       this.hub.finalizeTranscriptEntry(transcriptId, turnState.emittedText);
       this.history.push({ role: 'assistant', content: turnState.emittedText });
 
-      if (this.activeTurn?.turnId === turnId) {
-        this.activeTurn = null;
-        session.activeTurnId = null;
-        this.hub.setActiveCall(session);
-      }
+      this.activeTurn = null;
+      session.activeTurnId = null;
+      this.hub.setActiveCall(session);
 
       if (outcome.shouldEndCall) {
         const mitigated = this.engine
@@ -370,6 +377,8 @@ export class VoiceSessionHandler {
       reply = `DTMF 0 received. Rollback aborted safely. ${pending.service.replaceAll('-', ' ')} remains on ${pending.fromVersion}.`;
     } else if (pending && pending.status === 'pending') {
       reply = `Unrecognized keypad digit ${digit}. Press ${pending.confirmDigit} to confirm rollback of ${pending.service.replaceAll('-', ' ')}, or press ${pending.abortDigit} to abort.`;
+    } else if (pending && pending.status === 'expired' && (digit === pending.confirmDigit || digit === pending.abortDigit)) {
+      reply = `The rollback approval gate for ${pending.service.replaceAll('-', ' ')} expired. Ask to roll back again to re-arm the gate.`;
     } else if (digit === '0') {
       reply = 'No pending destructive action to abort. Say status or ask to inspect logs anytime.';
     } else {
@@ -478,7 +487,14 @@ export class VoiceSessionHandler {
   }
 
   private cleanupOnDisconnect(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
     this.cancelActiveTurn();
+    if (this.session) {
+      this.engine.expirePendingApprovalForCall(this.session.callSid);
+    }
     if (this.session && this.session.status === 'connected') {
       this.session.status = 'ended';
       this.session.endedAt = new Date().toISOString();

@@ -30,6 +30,11 @@ export interface IncidentEngineListeners {
   onTelemetryTick?: (incidents: Incident[]) => void;
 }
 
+export interface IncidentEngineOptions {
+  approvalTtlMs?: number;
+  now?: () => number;
+}
+
 const HISTORY_LIMIT = 30;
 const MAX_EVENTS = 60;
 
@@ -257,9 +262,13 @@ export class IncidentEngine {
   private pages: PageDispatch[] = [];
   private recoveryTargets: Map<string, RecoveryTarget> = new Map();
   private listeners: IncidentEngineListeners;
+  private approvalTtlMs: number;
+  private now: () => number;
 
-  constructor(listeners: IncidentEngineListeners = {}) {
+  constructor(listeners: IncidentEngineListeners = {}, options: IncidentEngineOptions = {}) {
     this.listeners = listeners;
+    this.approvalTtlMs = options.approvalTtlMs ?? 90_000;
+    this.now = options.now ?? Date.now;
     this.reset();
   }
 
@@ -314,7 +323,40 @@ export class IncidentEngine {
     return undefined;
   }
 
+  expireStaleApproval(): boolean {
+    if (!this.pendingApproval || this.pendingApproval.status !== 'pending' || !this.pendingApproval.expiresAt) {
+      return false;
+    }
+    const nowMs = this.now();
+    if (nowMs < Date.parse(this.pendingApproval.expiresAt)) {
+      return false;
+    }
+    this.pendingApproval.status = 'expired';
+    this.pendingApproval.resolvedAt = new Date(nowMs).toISOString();
+    this.pendingApproval.resolvedBy = 'timeout';
+    this.listeners.onApprovalUpdated?.({ ...this.pendingApproval });
+    return true;
+  }
+
+  expirePendingApprovalForCall(callSid: string): PendingApproval | null {
+    this.expireStaleApproval();
+    if (
+      !this.pendingApproval ||
+      this.pendingApproval.status !== 'pending' ||
+      this.pendingApproval.callSid !== callSid
+    ) {
+      return null;
+    }
+    this.pendingApproval.status = 'expired';
+    this.pendingApproval.resolvedAt = new Date(this.now()).toISOString();
+    this.pendingApproval.resolvedBy = 'call_ended';
+    const copy = { ...this.pendingApproval };
+    this.listeners.onApprovalUpdated?.(copy);
+    return copy;
+  }
+
   getPendingApproval(): PendingApproval | null {
+    this.expireStaleApproval();
     return this.pendingApproval ? { ...this.pendingApproval } : null;
   }
 
@@ -331,7 +373,8 @@ export class IncidentEngine {
   }
 
   tickTelemetry(): Incident[] {
-    const now = Date.now();
+    this.expireStaleApproval();
+    const now = this.now();
     for (const inc of this.incidents.values()) {
       const target = this.recoveryTargets.get(inc.id);
       let nextError = inc.metrics.errorRatePct;
@@ -399,6 +442,7 @@ export class IncidentEngine {
   }
 
   executeTool(callSid: string, toolName: ToolName, args: Record<string, unknown> = {}): ToolExecutionResult {
+    this.expireStaleApproval();
     const start = performance.now();
     let status: ToolInvocationEvent['status'] = 'ok';
     let summary = '';
@@ -492,6 +536,7 @@ export class IncidentEngine {
             currentVersion: inc.currentVersion,
           };
         } else {
+          const nowMs = this.now();
           const approval: PendingApproval = {
             id: `APR-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
             callSid,
@@ -503,7 +548,8 @@ export class IncidentEngine {
             confirmDigit: '1',
             abortDigit: '0',
             status: 'pending',
-            createdAt: new Date().toISOString(),
+            createdAt: new Date(nowMs).toISOString(),
+            expiresAt: this.approvalTtlMs > 0 ? new Date(nowMs + this.approvalTtlMs).toISOString() : undefined,
           };
           this.pendingApproval = approval;
           this.listeners.onApprovalUpdated?.({ ...approval });
@@ -528,10 +574,20 @@ export class IncidentEngine {
 
         if (!approval || approval.status !== 'pending') {
           status = 'error';
-          summary = 'Rollback blocked: no approval is pending.';
+          summary =
+            approval?.status === 'expired'
+              ? 'Rollback blocked: approval gate expired.'
+              : 'Rollback blocked: no approval is pending.';
           output = {
-            error: 'SAFETY_GATE_REQUIRED',
+            error: approval?.status === 'expired' ? 'APPROVAL_EXPIRED' : 'SAFETY_GATE_REQUIRED',
             message: 'You must call request_rollback first and receive caller DTMF 1 or verbal confirmation.',
+          };
+        } else if (approval.callSid !== callSid) {
+          status = 'error';
+          summary = `Rollback blocked: approval belongs to call ${approval.callSid}, not ${callSid}.`;
+          output = {
+            error: 'CALL_MISMATCH',
+            message: 'Only the originating call can execute this staged rollback.',
           };
         } else if (requestedIncidentId && approval.incidentId !== requestedIncidentId) {
           status = 'error';
@@ -599,6 +655,36 @@ export class IncidentEngine {
             newErrorRatePct: immediateError,
             newP99LatencyMs: immediateLatency,
             status: inc.status,
+          };
+        }
+        break;
+      }
+
+      case 'abort_rollback': {
+        const approval = this.pendingApproval;
+        const resolvedBy =
+          typeof args.resolvedBy === 'string' && args.resolvedBy.trim()
+            ? args.resolvedBy.trim()
+            : 'spoken_abort';
+        if (!approval || approval.status !== 'pending') {
+          summary = 'No pending rollback gate to abort.';
+          output = { aborted: false, message: summary };
+        } else if (approval.callSid !== callSid) {
+          status = 'error';
+          summary = `Abort blocked: approval belongs to call ${approval.callSid}, not ${callSid}.`;
+          output = {
+            error: 'CALL_MISMATCH',
+            message: 'Only the originating call can abort this staged rollback.',
+          };
+        } else {
+          const aborted = this.abortPendingApproval(resolvedBy);
+          summary = `Rollback aborted [${resolvedBy}]: ${approval.service} remains on ${approval.fromVersion}.`;
+          output = {
+            aborted: true,
+            incidentId: approval.incidentId,
+            service: approval.service,
+            currentVersion: approval.fromVersion,
+            approval: aborted,
           };
         }
         break;
@@ -696,11 +782,12 @@ export class IncidentEngine {
   }
 
   abortPendingApproval(resolvedBy: string): PendingApproval | null {
+    this.expireStaleApproval();
     if (!this.pendingApproval || this.pendingApproval.status !== 'pending') {
       return null;
     }
     this.pendingApproval.status = 'aborted';
-    this.pendingApproval.resolvedAt = new Date().toISOString();
+    this.pendingApproval.resolvedAt = new Date(this.now()).toISOString();
     this.pendingApproval.resolvedBy = resolvedBy;
     const copy = { ...this.pendingApproval };
     this.listeners.onApprovalUpdated?.(copy);

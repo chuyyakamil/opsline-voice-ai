@@ -39,6 +39,10 @@ export interface StreamTurnOutcome {
   handoffReason?: string;
 }
 
+export function sanitizeSpeechToken(token: string): string {
+  return token.replace(/[*`#]+/g, '');
+}
+
 export function chunkTextForVoiceStreaming(text: string): string[] {
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
@@ -72,13 +76,21 @@ function sleep(ms: number, signal: AbortSignal): Promise<boolean> {
 
 export async function streamVoiceTurn(params: StreamTurnParams): Promise<StreamTurnOutcome> {
   if (params.config.llmApiKey) {
+    let emittedAny = false;
+    const trackedOnToken = (token: string) => {
+      emittedAny = true;
+      params.onToken(token);
+    };
     try {
-      return await streamOpenAiCompatibleTurn(params);
+      return await streamOpenAiCompatibleTurn({ ...params, onToken: trackedOnToken });
     } catch (err) {
       if (params.signal.aborted) {
         return { fullText: '', aborted: true, focusedIncidentId: params.focusedIncidentId };
       }
-      // Fall back to the local agent if the LLM errors out
+      if (emittedAny) {
+        return { fullText: '', aborted: false, focusedIncidentId: params.focusedIncidentId };
+      }
+      // Fall back to the local agent if the LLM fails or times out before speaking
       console.warn('[opsline] LLM API fallback to Smart Demo Agent:', err instanceof Error ? err.message : String(err));
     }
   }
@@ -151,31 +163,60 @@ async function streamOpenAiCompatibleTurn(params: StreamTurnParams): Promise<Str
   let currentFocus = focusedIncidentId;
 
   for (let round = 0; round < 2; round += 1) {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.llmApiKey}`,
-      },
-      body: JSON.stringify({
-        model: config.llmModel,
-        messages,
-        tools: OPENAI_TOOL_SCHEMAS,
-        tool_choice: round === 0 ? 'auto' : 'none',
-        stream: true,
-        temperature: 0.2,
-        max_tokens: 180,
-      }),
-      signal,
-    });
+    const reqController = new AbortController();
+    let timedOut = false;
+    const onCallerAbort = () => reqController.abort();
+    if (signal.aborted) {
+      reqController.abort();
+    } else {
+      signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+    const timeoutId =
+      config.llmTimeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            reqController.abort();
+          }, config.llmTimeoutMs)
+        : null;
 
-    if (!response.ok || !response.body) {
-      throw new Error(`LLM HTTP ${response.status}`);
+    let parsed: { content: string; toolCalls: OpenAiToolCall[]; aborted: boolean };
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.llmApiKey}`,
+        },
+        body: JSON.stringify({
+          model: config.llmModel,
+          messages,
+          tools: OPENAI_TOOL_SCHEMAS,
+          tool_choice: round === 0 ? 'auto' : 'none',
+          stream: true,
+          temperature: 0.2,
+          max_tokens: 180,
+        }),
+        signal: reqController.signal,
+      });
+
+      if (!response.ok || !response.body) {
+        throw new Error(`LLM HTTP ${response.status}`);
+      }
+
+      parsed = await consumeOpenAiSse(response.body, reqController.signal, (tok) => {
+        const clean = sanitizeSpeechToken(tok);
+        if (clean) onToken(clean);
+      });
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      signal.removeEventListener('abort', onCallerAbort);
     }
 
-    const parsed = await consumeOpenAiSse(response.body, signal, onToken);
+    if (timedOut && !signal.aborted) {
+      throw new Error(`LLM request timed out after ${config.llmTimeoutMs}ms`);
+    }
 
-    if (parsed.aborted) {
+    if (parsed.aborted || signal.aborted) {
       return {
         fullText: parsed.content,
         aborted: true,
@@ -191,7 +232,7 @@ async function streamOpenAiCompatibleTurn(params: StreamTurnParams): Promise<Str
       };
     }
 
-        messages.push({
+    messages.push({
       role: 'assistant',
       content: parsed.content || '',
       tool_calls: parsed.toolCalls,

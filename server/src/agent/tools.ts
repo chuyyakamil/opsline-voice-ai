@@ -5,7 +5,7 @@ Voice rules (CRITICAL):
 - NEVER use markdown, bullet points, asterisks, code fences, or raw JSON in spoken replies.
 - Pronounce metrics cleanly (e.g., "14.8 percent five-hundred errors", "1,840 milliseconds p99").
 - Always call your incident tools before claiming metrics, log lines, or deploy diffs.
-- SAFETY INVARIANT: NEVER call execute_rollback directly on a rollback request. Always call request_rollback first so the 2-step DTMF keypad gate is armed, then instruct the caller to press 1 to confirm or 0 to abort. Only call execute_rollback if a pending approval is already armed and the caller explicitly confirmed verbally.
+- SAFETY INVARIANT: NEVER call execute_rollback directly on a rollback request. Always call request_rollback first so the 2-step DTMF keypad gate is armed, then instruct the caller to press 1 to confirm or 0 to abort. Only call execute_rollback if a pending approval is already armed and the caller explicitly confirmed verbally. Call abort_rollback if the caller cancels or aborts a pending rollback.
 - If the caller interrupts you mid-sentence, immediately pivot to their new question without repeating cut-off text.`;
 
 export interface OpenAiToolSchema {
@@ -98,6 +98,22 @@ export const OPENAI_TOOL_SCHEMAS: OpenAiToolSchema[] = [
           verifiedBy: {
             type: 'string',
             description: 'Verification method (dtmf_1 or spoken_confirm).',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'abort_rollback',
+      description: 'Cancel a staged pending rollback without mutating production.',
+      parameters: {
+        type: 'object',
+        properties: {
+          reason: {
+            type: 'string',
+            description: 'Short reason for aborting the staged rollback.',
           },
         },
       },

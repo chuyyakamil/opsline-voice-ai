@@ -51,7 +51,9 @@ export async function createOpsLineServer(
     dashboardPath: '/ws/dashboard',
   };
 
-  const sessions = new SessionRegistry(runtimeConfig);
+  const sessions = new SessionRegistry(runtimeConfig, {
+    approvalTtlMs: config.approvalTtlMs,
+  });
   // Twilio calls carry no session, so they always land in the default one
   const { engine, hub } = sessions.defaultSession;
 
@@ -122,13 +124,15 @@ export async function createOpsLineServer(
   ) => {
     const httpBase = resolvePublicHttpBaseUrl(config, req.headers);
 
-    if (config.twilioAuthToken && req.method === 'POST') {
+    if (config.twilioAuthToken) {
       const signatureHeader =
         typeof req.headers['x-twilio-signature'] === 'string'
           ? req.headers['x-twilio-signature']
           : undefined;
       const formParams =
-        req.body && typeof req.body === 'object' ? (req.body as Record<string, string | undefined>) : {};
+        req.method === 'POST' && req.body && typeof req.body === 'object'
+          ? (req.body as Record<string, string | undefined>)
+          : {};
       const fullUrl = `${httpBase}${req.url}`;
       const valid = verifyTwilioSignature({
         authToken: config.twilioAuthToken,

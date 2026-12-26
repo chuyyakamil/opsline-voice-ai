@@ -31,6 +31,7 @@ export function useSimulatedCall() {
   const wsRef = useRef<WebSocket | null>(null);
   const queueRef = useRef<ConversationRelayInboundMessage[]>([]);
   const tokensRef = useRef<string[]>([]);
+  const spokenUpToRef = useRef(0);
   const replyStartRef = useRef(0);
   const interruptWithRef = useRef<string | null>(null);
   const frameIdRef = useRef(0);
@@ -68,8 +69,29 @@ export function useSimulatedCall() {
 
   const clearReply = () => {
     tokensRef.current = [];
+    spokenUpToRef.current = 0;
     setSpeaking(false);
     stopSpeech();
+  };
+
+  const flushSpeech = (final: boolean) => {
+    if (!speechRef.current || !window.speechSynthesis) return;
+    const full = tokensRef.current.join('');
+    const pending = full.slice(spokenUpToRef.current);
+    if (!pending.trim()) return;
+
+    if (final) {
+      spokenUpToRef.current = full.length;
+      window.speechSynthesis.speak(new SpeechSynthesisUtterance(pending.trim()));
+      return;
+    }
+
+    // Speak each finished sentence as it streams so audio barge-in is audible mid-reply.
+    const match = pending.match(/^[\s\S]*?[.!?](?=\s|$)/);
+    if (match && match[0].trim().length >= 8) {
+      spokenUpToRef.current += match[0].length;
+      window.speechSynthesis.speak(new SpeechSynthesisUtterance(match[0].trim()));
+    }
   };
 
   const connect = useCallback(() => {
@@ -108,15 +130,14 @@ export function useSimulatedCall() {
       if (frame.last) {
         setSpeaking(false);
         interruptWithRef.current = null;
-        if (speechRef.current && tokensRef.current.length > 0) {
-          window.speechSynthesis?.speak(new SpeechSynthesisUtterance(tokensRef.current.join('')));
-        }
+        flushSpeech(true);
         return;
       }
 
       if (tokensRef.current.length === 0) replyStartRef.current = performance.now();
       tokensRef.current.push(frame.token);
       setSpeaking(true);
+      flushSpeech(false);
 
       const followUp = interruptWithRef.current;
       if (followUp && tokensRef.current.length >= INTERRUPT_AFTER_TOKENS) interrupt(followUp);
@@ -150,7 +171,9 @@ export function useSimulatedCall() {
 
   const interrupt = (followUp?: string) => {
     interruptWithRef.current = null;
-    const heard = tokensRef.current.slice(0, -UNHEARD_TOKENS).join('').trim();
+    const len = tokensRef.current.length;
+    const cut = len > UNHEARD_TOKENS ? len - UNHEARD_TOKENS : len > 0 ? 1 : 0;
+    const heard = tokensRef.current.slice(0, cut).join('').trim();
     const elapsed = Math.round(performance.now() - replyStartRef.current);
     clearReply();
     send({ type: 'interrupt', utteranceUntilInterrupt: heard, durationUntilInterruptMs: elapsed });

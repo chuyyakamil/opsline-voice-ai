@@ -88,4 +88,65 @@ describe('IncidentEngine Deterministic SRE Tools & Safety Gate', () => {
     expect(status.output.posted).toBe(true);
     expect(engine.getStatusUpdates()).toHaveLength(1);
   });
+
+  it('expires pending rollback approval after TTL and rejects stale execution', () => {
+    let now = 1_000_000;
+    const engine = new IncidentEngine({}, { approvalTtlMs: 30_000, now: () => now });
+
+    engine.executeTool('CA-TTL', 'request_rollback', { incidentId: 'INC-4021' });
+    expect(engine.getPendingApproval()?.status).toBe('pending');
+    expect(engine.getPendingApproval()?.expiresAt).toBeDefined();
+
+    now += 30_000;
+    expect(engine.getPendingApproval()?.status).toBe('expired');
+    expect(engine.getPendingApproval()?.resolvedBy).toBe('timeout');
+
+    const execRes = engine.executeTool('CA-TTL', 'execute_rollback', {
+      incidentId: 'INC-4021',
+      verifiedBy: 'dtmf_1',
+    });
+    expect(execRes.event.status).toBe('error');
+    expect(execRes.output.error).toBe('APPROVAL_EXPIRED');
+    expect(engine.getIncident('INC-4021')!.currentVersion).toBe('v2.18.4');
+  });
+
+  it('blocks cross-call execute_rollback and abort_rollback, and expires approval on call end', () => {
+    const engine = new IncidentEngine();
+    engine.executeTool('CA-OWNER', 'request_rollback', { incidentId: 'INC-4021' });
+
+    const hijackExec = engine.executeTool('CA-OTHER', 'execute_rollback', {
+      incidentId: 'INC-4021',
+      verifiedBy: 'dtmf_1',
+    });
+    expect(hijackExec.event.status).toBe('error');
+    expect(hijackExec.output.error).toBe('CALL_MISMATCH');
+    expect(engine.getPendingApproval()?.status).toBe('pending');
+
+    const hijackAbort = engine.executeTool('CA-OTHER', 'abort_rollback', {});
+    expect(hijackAbort.event.status).toBe('error');
+    expect(hijackAbort.output.error).toBe('CALL_MISMATCH');
+    expect(engine.getPendingApproval()?.status).toBe('pending');
+
+    // Disconnecting a different call does not expire owner's gate
+    expect(engine.expirePendingApprovalForCall('CA-OTHER')).toBeNull();
+    expect(engine.getPendingApproval()?.status).toBe('pending');
+
+    // Disconnecting the owning call expires the gate cleanly
+    const expired = engine.expirePendingApprovalForCall('CA-OWNER');
+    expect(expired?.status).toBe('expired');
+    expect(expired?.resolvedBy).toBe('call_ended');
+  });
+
+  it('supports abort_rollback tool for the originating call without mutating production', () => {
+    const engine = new IncidentEngine();
+    engine.executeTool('CA-ABORT', 'request_rollback', { incidentId: 'INC-4021' });
+
+    const abortRes = engine.executeTool('CA-ABORT', 'abort_rollback', {
+      reason: 'Caller changed mind',
+    });
+    expect(abortRes.event.status).toBe('ok');
+    expect(abortRes.output.aborted).toBe(true);
+    expect(engine.getPendingApproval()?.status).toBe('aborted');
+    expect(engine.getIncident('INC-4021')!.currentVersion).toBe('v2.18.4');
+  });
 });

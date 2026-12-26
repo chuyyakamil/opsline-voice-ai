@@ -141,6 +141,7 @@ export interface PendingApproval {
   abortDigit: string;
   status: ApprovalStatus;
   createdAt: string;
+  expiresAt?: string;
   resolvedAt?: string;
   resolvedBy?: string;
 }
@@ -172,6 +173,7 @@ export type ToolName =
   | 'check_deploy_diff'
   | 'request_rollback'
   | 'execute_rollback'
+  | 'abort_rollback'
   | 'page_secondary_oncall'
   | 'post_status_update';
 

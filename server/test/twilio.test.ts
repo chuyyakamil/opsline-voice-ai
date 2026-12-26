@@ -24,6 +24,8 @@ describe('Twilio ConversationRelay TwiML & Security', () => {
     expect(xml).toContain('url="wss://opsline.example.com/ws/voice"');
     expect(xml).toContain('dtmfDetection="true"');
     expect(xml).toContain('interruptible="any"');
+    expect(xml).toContain('welcomeGreetingInterruptible="true"');
+    expect(xml).toContain('hints="OpsLine, checkout API, Postgres');
     expect(xml).toContain('welcomeGreeting="OpsLine online &amp; ready for &quot;SEV-1&quot; triage."');
     expect(xml).toContain('</Connect>');
     expect(xml).toContain('</Response>');
